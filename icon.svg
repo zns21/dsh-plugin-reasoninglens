@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <!-- reasoning bubble: rounded rectangle outline, left-aligned -->
+  <rect x="5" y="7" width="26" height="20" rx="4" fill="none" stroke="currentColor" stroke-width="2"/>
+  <!-- tail -->
+  <path d="M11 27 L8 32 L15 27 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+  <!-- 文/translate glyph inside: two overlapping arrows suggesting translation -->
+  <path d="M13 14 L17 14 M17 14 L15 12 M17 14 L15 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M23 22 L19 22 M19 22 L21 20 M19 22 L21 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- middle divider line -->
+  <line x1="18" y1="11" x2="18" y2="25" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2 2"/>
+</svg>
