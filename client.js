@@ -21,12 +21,13 @@ window.__ModuleLoader__.load({
       live: 'Thinking…',
       failed: 'Translation unavailable — showing original.',
       turnLabel: 'Turn {n}',
-      stepLabelTurn: 'Turn {t} · Step {n}',
+      stepLabelTurn: 'Turn {t}',
+      turnAxis: 'T{n}',
       stepCount: '{n} thinking',
       loadingEarlier: 'Loading earlier history…',
       retryLoad: 'Failed to load earlier history — click to retry',
       backToBottom: 'Back to bottom',
-      statsTitle: 'Activity',
+      overviewLabel: 'Thinking overview',
       statsTurns: '{n} turns',
       pinOverview: 'Pin',
       unpinOverview: 'Unpin',
@@ -50,12 +51,13 @@ window.__ModuleLoader__.load({
       live: '思考中…',
       failed: '翻译暂不可用，显示原文。',
       turnLabel: '第 {n} 轮',
-      stepLabelTurn: '第 {t} 轮 · 第 {n} 步',
+      stepLabelTurn: '第 {t} 轮',
+      turnAxis: '第{n}轮',
       stepCount: '{n} 次思考',
       loadingEarlier: '加载更早历史…',
       retryLoad: '加载更早历史失败，点击重试',
       backToBottom: '回到最下方',
-      statsTitle: '增量',
+      overviewLabel: '思考总览',
       statsTurns: '{n} 轮',
       pinOverview: '固定',
       unpinOverview: '取消固定',
@@ -188,56 +190,74 @@ window.__ModuleLoader__.load({
       }, h('path', { d: 'M5.5 2.5h5l-1 3.8 2.5 2.2v1H9v3.8l-1 1-1-1V9.5H3.5v-1L6 6.3z' }))
     }
 
+    function PaletteIcon({ size = 12 }) {
+      const h = React.createElement
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round',
+        strokeLinejoin: 'round', 'aria-hidden': true,
+      },
+        h('path', { d: 'M8 1.9a6.1 6.1 0 1 0 0 12.2c.92 0 1.5-.62 1.5-1.34 0-.42-.18-.72-.36-.97-.16-.23-.28-.44-.28-.69 0-.56.46-.98 1.06-.98h1.16c1.43 0 2.53-1.1 2.53-2.52C13.61 4.5 11.19 1.9 8 1.9z' }),
+        h('circle', { cx: 5.1, cy: 6.4, r: 0.85, fill: 'currentColor', stroke: 'none' }),
+        h('circle', { cx: 8.1, cy: 4.9, r: 0.85, fill: 'currentColor', stroke: 'none' }),
+        h('circle', { cx: 11, cy: 6.4, r: 0.85, fill: 'currentColor', stroke: 'none' }),
+      )
+    }
+
     // Overview: the panel's former title bar + stats chart, folded into one
-    // top summary line ("N turns · M thinking"). Collapsed by default; hover or
-    // keyboard focus reveals the chart as an overlay; the pin button keeps it
-    // open until unpinned (or the session changes / the GUI reloads).
+    // top summary line ("N turns · M thinking") next to a theme button and a
+    // pin button. Collapsed by default (pill + two icons only); hover, keyboard
+    // focus, an open theme picker or the pin button reveal the full block
+    // in flow, pushing the body instead of covering its turn header. The pin
+    // keeps it open until unpinned (or the session changes / the GUI reloads).
     function Overview({ turns, t, theme, onTheme, pinned, onPin, loadingOlder }) {
       const h = React.createElement
       const [hovered, setHovered] = React.useState(false)
       const [focused, setFocused] = React.useState(false)
+      const [themesOpen, setThemesOpen] = React.useState(false)
+      const chartRef = React.useRef(null)
+      const open = pinned || hovered || focused || themesOpen
+      // Keep the newest bars in view when the chart has to scroll (many turns).
+      React.useEffect(() => {
+        if (open && chartRef.current) chartRef.current.scrollLeft = chartRef.current.scrollWidth
+      }, [open, turns.length])
       if (!turns.length) return null
       const counts = turns.map(turn => turn.steps.length)
       const max = Math.max.apply(null, counts) || 1
       const total = counts.reduce((a, b) => a + b, 0)
-      const open = pinned || hovered || focused
       const summary = fill(t('statsTurns'), turns.length) + ' · ' + fill(t('stepCount'), total)
+      const currentTheme = THEMES.filter(th => th.id === theme)[0] || THEMES[0]
       const bars = turns.map((turn, i) => {
         const pct = Math.max(8, Math.round(counts[i] / max * 100))
         const newest = i === turns.length - 1
         return h('div', {
           className: 'rib-bar-col', key: 'bar-' + turn.turn,
           title: fill(t('turnLabel'), turn.turn) + ' · ' + fill(t('stepCount'), counts[i]),
-        }, h('div', {
-          className: 'rib-bar' + (newest ? ' rib-bar-new' : ''),
-          style: { height: pct + '%' },
-        }))
+        },
+          h('span', { className: 'rib-bar-count' }, counts[i]),
+          h('div', { className: 'rib-bar-track' },
+            h('div', {
+              className: 'rib-bar' + (newest ? ' rib-bar-new' : ''),
+              style: { height: pct + '%' },
+            })),
+          h('span', { className: 'rib-bar-label' }, fill(t('turnAxis'), turn.turn)),
+        )
       })
       const panel = open && h('div', {
         className: 'rib-overview-panel',
         id: 'rib-overview-panel',
         role: 'region',
-        'aria-label': t('statsTitle'),
+        'aria-label': t('overviewLabel'),
       },
-        h('div', { className: 'rib-stats-head' },
-          h('span', { className: 'rib-stats-title' }, t('statsTitle')),
-          loadingOlder && h('span', { className: 'rib-live' }, t('loadingEarlier')),
-          h('button', {
-            type: 'button',
-            className: 'rib-pin' + (pinned ? ' rib-pin-on' : ''),
-            'aria-pressed': pinned,
-            title: pinned ? t('unpinOverview') : t('pinOverview'),
-            onClick: onPin,
-          }, h(PinIcon, null), pinned ? t('unpinOverview') : t('pinOverview')),
-        ),
-        h('div', { className: 'rib-chart' }, bars),
-        h('div', { className: 'rib-themes', role: 'group', 'aria-label': t('themeLabel') },
-          h('span', { className: 'rib-themes-label' }, t('themeLabel')),
+        loadingOlder && h('div', { className: 'rib-live rib-overview-note' }, t('loadingEarlier')),
+        h('div', { className: 'rib-chart', ref: chartRef }, bars),
+        themesOpen && h('div', { className: 'rib-themes', id: 'rib-theme-row', role: 'group', 'aria-label': t('themeLabel') },
           THEMES.map(th => h('button', {
             key: th.id,
             type: 'button',
             className: 'rib-theme' + (theme === th.id ? ' rib-theme-on' : ''),
             'aria-pressed': theme === th.id,
+            title: t(th.label),
             onClick: () => onTheme(th.id),
           },
             h('span', { className: 'rib-theme-dot', style: { background: th.swatch } }),
@@ -248,12 +268,15 @@ window.__ModuleLoader__.load({
       return h('div', {
         className: 'rib-overview' + (open ? ' rib-overview-open' : '') + (pinned ? ' rib-overview-pinned' : ''),
         onMouseEnter: () => setHovered(true),
-        onMouseLeave: () => setHovered(false),
+        onMouseLeave: () => { setHovered(false); setThemesOpen(false) },
         onFocus: (e) => {
           if (e.target && typeof e.target.matches === 'function' && e.target.matches(':focus-visible')) setFocused(true)
         },
         onBlur: (e) => {
-          if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false)
+          if (!e.currentTarget.contains(e.relatedTarget)) { setFocused(false); setThemesOpen(false) }
+        },
+        onKeyDown: (e) => {
+          if (e.key === 'Escape') { setThemesOpen(false); setHovered(false) }
         },
       },
         h('div', { className: 'rib-overview-bar' },
@@ -263,6 +286,26 @@ window.__ModuleLoader__.load({
             'aria-expanded': open,
             'aria-controls': 'rib-overview-panel',
           }, summary),
+          h('div', { className: 'rib-overview-actions' },
+            h('button', {
+              type: 'button',
+              className: 'rib-ov-btn' + (themesOpen ? ' rib-ov-btn-on' : ''),
+              'aria-label': t('themeLabel') + ' · ' + t(currentTheme.label),
+              'aria-haspopup': 'true',
+              'aria-expanded': themesOpen,
+              'aria-controls': 'rib-theme-row',
+              title: t('themeLabel') + ' · ' + t(currentTheme.label),
+              onClick: () => setThemesOpen(o => !o),
+            }, h(PaletteIcon, { size: 13 })),
+            h('button', {
+              type: 'button',
+              className: 'rib-ov-btn' + (pinned ? ' rib-pin-on' : ''),
+              'aria-pressed': pinned,
+              'aria-label': pinned ? t('unpinOverview') : t('pinOverview'),
+              title: pinned ? t('unpinOverview') : t('pinOverview'),
+              onClick: onPin,
+            }, h(PinIcon, { size: 12 })),
+          ),
         ),
         panel,
       )
@@ -540,7 +583,7 @@ window.__ModuleLoader__.load({
       const children = []
       for (const turn of turns) {
         const te = turnExpanded(turn.turn)
-        children.push(h('div', { className: 'rib-turn', key: 'turn-' + turn.turn },
+        children.push(h('div', { className: 'rib-turn' + (te ? ' rib-turn-open' : ''), key: 'turn-' + turn.turn },
           h('div', { className: 'rib-turn-head' },
             h('button', {
               className: 'rib-twisty rib-turn-twisty',
@@ -706,7 +749,7 @@ window.__ModuleLoader__.load({
       'src/client/reasoning.css': {
         text: () => [
           // Root + pastel accent tokens (overridden per theme below).
-          '.rib-root{--rib-accent:#8b95a5;position:relative;display:flex;flex-direction:column;height:100%;box-sizing:border-box;padding:6px 12px 10px;gap:8px;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family,inherit);font-size:var(--dsh-content-font-size,13px)}',
+          '.rib-root{--rib-accent:#8b95a5;position:relative;display:flex;flex-direction:column;height:100%;box-sizing:border-box;padding:4px 2px 10px;gap:6px;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family,inherit);font-size:var(--dsh-content-font-size,13px)}',
           '.rib-root[data-rib-theme="mist"]{--rib-accent:#7f9fc4}',
           '.rib-root[data-rib-theme="lilac"]{--rib-accent:#a08fc9}',
           '.rib-root[data-rib-theme="sage"]{--rib-accent:#86ad98}',
@@ -716,32 +759,41 @@ window.__ModuleLoader__.load({
           '.rib-live{color:var(--dsw-alias-label-tertiary);font-style:italic;font-size:12px}',
           '.rib-btn{border:0;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;padding:3px 7px;border-radius:999px;font-size:12px;line-height:1.5;font-family:inherit}',
           '.rib-btn:hover{background:color-mix(in srgb,var(--rib-accent) 11%,transparent);color:var(--dsw-alias-label-primary)}',
-          // Overview: top summary line, chart overlay on hover/focus, pinned by button.
-          '.rib-overview{position:relative;flex:none;z-index:5}',
-          '.rib-overview-bar{display:flex;align-items:center;min-height:26px}',
-          '.rib-overview-summary{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:default;padding:3px 8px 3px 6px;margin-left:-6px;border-radius:999px;font:inherit;font-size:12px;line-height:1.5;letter-spacing:.01em;font-variant-numeric:tabular-nums;transition:background-color .15s ease,color .15s ease}',
-          '.rib-overview-summary::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--rib-accent);opacity:.75}',
-          '.rib-overview-open .rib-overview-summary,.rib-overview-summary:hover{color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--rib-accent) 9%,transparent)}',
-          '.rib-overview-panel{position:absolute;left:0;top:100%;width:100%;min-width:180px;padding:9px 11px 9px;border-radius:10px;background:color-mix(in srgb,var(--rib-accent) 6%,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)));border:1px solid color-mix(in srgb,var(--rib-accent) 28%,var(--dsw-alias-border-l2,rgba(127,127,127,.25)));box-shadow:0 8px 22px rgba(0,0,0,.09),0 1px 3px rgba(0,0,0,.05)}',
-          '.rib-stats-head{display:flex;align-items:center;gap:6px;margin-bottom:7px;min-height:20px}',
-          '.rib-stats-title{font-weight:500;font-size:11px;letter-spacing:.05em;color:var(--dsw-alias-label-tertiary)}',
-          '.rib-pin{margin-left:auto;display:inline-flex;align-items:center;gap:4px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;font:inherit;font-size:11px;line-height:1.4;padding:2px 7px;border-radius:999px}',
-          '.rib-pin:hover{background:color-mix(in srgb,var(--rib-accent) 12%,transparent);color:var(--dsw-alias-label-secondary)}',
-          '.rib-pin-on{color:var(--dsw-alias-label-secondary);border-color:color-mix(in srgb,var(--rib-accent) 38%,transparent);background:color-mix(in srgb,var(--rib-accent) 12%,transparent)}',
-          '.rib-chart{display:flex;align-items:flex-end;gap:1px;height:36px}',
-          '.rib-bar-col{flex:1 1 0;min-width:0;height:100%;display:flex;align-items:flex-end}',
-          '.rib-bar{width:100%;border-radius:3px 3px 1px 1px;background:var(--rib-accent);opacity:.4}',
+          // Overview: pill + theme/pin icon buttons in the bar; the full block
+          // (chart + optional theme picker) expands in flow on hover/focus/pin.
+          '.rib-overview{position:relative;flex:none}',
+          '.rib-overview-bar{display:flex;align-items:center;gap:4px;min-height:26px}',
+          '.rib-overview-summary{display:inline-flex;align-items:center;gap:6px;border:0;background:color-mix(in srgb,var(--rib-accent) 9%,transparent);color:var(--dsw-alias-label-tertiary);cursor:default;padding:2px 9px 2px 7px;border-radius:999px;font:inherit;font-size:12px;line-height:1.5;letter-spacing:.01em;font-variant-numeric:tabular-nums;white-space:nowrap;transition:background-color .15s ease,color .15s ease}',
+          '.rib-overview-summary::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--rib-accent);opacity:.75;flex:none}',
+          '.rib-overview-open .rib-overview-summary{color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--rib-accent) 13%,transparent)}',
+          '.rib-overview-actions{display:inline-flex;align-items:center;gap:2px;margin-left:auto}',
+          '.rib-ov-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:999px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;flex:none;transition:background-color .15s ease,color .15s ease}',
+          '.rib-ov-btn:hover{background:color-mix(in srgb,var(--rib-accent) 12%,transparent);color:var(--dsw-alias-label-secondary)}',
+          '.rib-ov-btn:focus-visible{outline:2px solid color-mix(in srgb,var(--rib-accent) 55%,transparent);outline-offset:1px}',
+          '.rib-ov-btn-on{color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--rib-accent) 12%,transparent)}',
+          '.rib-pin-on{color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--rib-accent) 14%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--rib-accent) 38%,transparent)}',
+          '.rib-overview-panel{margin-top:6px;width:100%;min-width:0;padding:8px 6px;border-radius:10px;background:color-mix(in srgb,var(--rib-accent) 6%,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)));border:1px solid color-mix(in srgb,var(--rib-accent) 28%,var(--dsw-alias-border-l2,rgba(127,127,127,.25)));box-shadow:0 6px 18px rgba(0,0,0,.07),0 1px 2px rgba(0,0,0,.04)}',
+          '.rib-overview-note{margin:0 0 5px;font-size:11px}',
+          '.rib-chart{display:flex;align-items:stretch;gap:1px;height:64px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}',
+          '.rib-bar-col{flex:1 0 27px;min-width:27px;display:flex;flex-direction:column;align-items:center;gap:1px}',
+          '.rib-bar-count{font-size:10px;line-height:1.25;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap}',
+          '.rib-bar-track{flex:1 1 auto;width:100%;min-height:0;display:flex;align-items:flex-end}',
+          '.rib-bar{width:100%;max-width:16px;margin:0 auto;border-radius:3px 3px 1px 1px;background:var(--rib-accent);opacity:.4}',
           '.rib-bar-new{opacity:.82}',
-          '.rib-themes{display:flex;align-items:center;gap:2px;flex-wrap:wrap;margin-top:9px;padding-top:7px;border-top:1px solid color-mix(in srgb,var(--rib-accent) 16%,transparent)}',
-          '.rib-themes-label{font-size:11px;color:var(--dsw-alias-label-tertiary);margin:0 4px 0 0}',
+          '.rib-bar-label{font-size:9px;line-height:1.35;letter-spacing:-.01em;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap}',
+          '.rib-themes{display:flex;align-items:center;gap:3px;flex-wrap:wrap;margin-top:8px;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--rib-accent) 16%,transparent)}',
           '.rib-theme{display:inline-flex;align-items:center;gap:4px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:1.4;padding:2px 7px 2px 5px;border-radius:999px;cursor:pointer}',
           '.rib-theme:hover{background:color-mix(in srgb,var(--rib-accent) 10%,transparent)}',
           '.rib-theme-on{border-color:color-mix(in srgb,var(--rib-accent) 48%,transparent);background:color-mix(in srgb,var(--rib-accent) 10%,transparent);color:var(--dsw-alias-label-primary)}',
           '.rib-theme-dot{width:9px;height:9px;border-radius:50%;display:inline-block;box-shadow:inset 0 0 0 1px rgba(0,0,0,.08)}',
           // Body: readable typography for long-form reasoning.
-          '.rib-body{white-space:normal;overflow:auto;flex:1;min-height:0;line-height:1.75;scrollbar-gutter:stable}',
-          '.rib-turn{margin:0 0 8px;border:1px solid color-mix(in srgb,var(--rib-accent) 20%,var(--dsw-alias-border-l2,rgba(127,127,127,.25)));border-radius:9px;overflow:hidden;background:color-mix(in srgb,var(--rib-accent) 4%,transparent)}',
-          '.rib-turn-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px 8px 5px 6px;background:color-mix(in srgb,var(--rib-accent) 8%,transparent)}',
+          '.rib-body{white-space:normal;overflow:auto;flex:1;min-height:0;line-height:1.75;scrollbar-width:thin;padding:0 0 14px}',
+          '.rib-body::-webkit-scrollbar,.rib-chart::-webkit-scrollbar{width:6px;height:6px}',
+          '.rib-body::-webkit-scrollbar-thumb,.rib-chart::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 30%,transparent);border-radius:999px}',
+          '.rib-body::-webkit-scrollbar-corner,.rib-chart::-webkit-scrollbar-corner{background:transparent}',
+          '.rib-turn{margin:0 0 6px;border:1px solid color-mix(in srgb,var(--rib-accent) 20%,var(--dsw-alias-border-l2,rgba(127,127,127,.25)));border-radius:9px;background:color-mix(in srgb,var(--rib-accent) 4%,transparent)}',
+          '.rib-turn-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px 8px 5px 6px;border-radius:8px 8px 0 0;background:color-mix(in srgb,var(--rib-accent) 8%,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff)))}',
+          '.rib-turn:not(.rib-turn-open) .rib-turn-head{border-radius:8px}',
           '.rib-count{color:var(--dsw-alias-label-tertiary);font-size:11.5px;margin-left:auto;font-variant-numeric:tabular-nums}',
           '.rib-step{margin:0;border-top:1px solid color-mix(in srgb,var(--rib-accent) 14%,transparent)}',
           '.rib-step-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px 4px 10px}',
