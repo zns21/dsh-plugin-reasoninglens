@@ -24,13 +24,15 @@
 ## 实现说明
 
 - 这是一个纯 Client 插件（`dsh.client`）：`client.js` 通过 `window.__ModuleLoader__` 注册。
-- 右栏 tab：`ctx.sidebarRightTabs.register({ kind: 'reasoning' })` + `ctx.slots.inject('sidebar.right.pane.tab', ...)`。
-- 数据：`ctx.sessions.binding(sessionId).eventSource`，从 `assistant/live-chunk`（reasoning-delta）实时累积，结算（assistant/message/attempt）后读流里的 `reasoning-chunks` 保留最后内容；新 attempt 自动重置。
-- 翻译：`ctx.remote.cotTranslation.limits()` + `translate({ text, targetLanguage: 'zh', provider, sessionId })`，带 250ms 防抖与分段缓存；同一 attempt 内只翻译最新文本。
+- 右栏 tab：`ctx.sidebarRightTabs.register({ kind: 'reasoning' })` + `ctx.slots.inject('sidebar.right.pane.tab', ...)`；`KIND = 'reasoning'` 保持不变以兼容历史会话。
+- 数据：只用 `ChatSnapshot`（`useConversation` → `views.get('chat')` → `nodes.values()` 的 `assistant-step` 行，`data.blocks` 中 `kind==='reasoning'` 的 `text`），按 `data.turn` / `data.step` / `anchorSeq` 分组排序，不手拼 `eventSource`。
+- 历史分页：`useSession(s => s)` 读 `hasMore` / `historyLoadStatus`；`idle` 且 `hasMore` 时调用 `session.loadOlder()`（不带 `deferConsumption`，取一页并消费进 Chat 窗口），逐页自动加载直到 `hasMore===false`；失败停止并显示重试按钮。入口 inject 的 `hooks` 会被渲染器物化为 `use<Name>` props，原始 `hooks` 不透传。
+- 翻译：`ctx.inject(['remote','remote.cotTranslation'], ...)` 子上下文 + 惰性 resolve；每个 step 独立 translator（独立 translation/view store，`useSyncExternalStore` 直读），250ms 防抖 + 分段缓存；默认译文视图，可逐段切原文。
+- 展示：轮/步两级折叠（历史轮默认折叠、最新轮展开，内存态）；顶部「增量」统计柱状图；`followBottom` + 距底 24px 阈值 + pointerdown 暂停 + 回底按钮的粘底滚动；`PanelBoundary` 捕获入口崩溃并显示文本。
 
 ## 已知限制
 
-- 历史会话：只有保留在当前事件窗口里的 `assistant/message/attempt` 事件才有持久化的思考流；更早、已滚出窗口的内容不在本面板展示（以官方 Think 行为准）。
+- 折叠状态仅内存态，切会话/刷新重置。
 - 翻译按分段发送；同一段在流式增长时会重新请求（服务侧有缓存），可能在长文本时产生多次付费请求（若选用 DeepSeek 付费引擎）。
-- 中文为固定目标语言；要改目标语言请改 `client.js` 的 `TARGET_LANGUAGE`。
+- 中文为固定目标语言（`TARGET_LANGUAGE`）。
 - 若官方 cot-translation 服务不可用，面板退化为显示原文（仍满足实时/可折叠需求）。

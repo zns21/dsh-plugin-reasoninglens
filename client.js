@@ -335,12 +335,13 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // Entry-level inject faces arrive VERBATIM as props (InjectFace<T>, cf.
-    // GuideBodyProps in dsh-client-ui-sidebar-right): plain values plus a raw
-    // `hooks` object of observable stores. Only declaration-level hooks (the
-    // slot children spec's inject.hooks) materialize as use<Name> props, so
-    // useTranslation()/useView() would be undefined here.
-    function Panel({ t, sessionId, useConversation, hooks, getTranslator, loadOlder }) {
+    // Entry-level inject faces are re-bound by the slot renderer: a plain value
+    // arrives verbatim, but every entry `hooks` source is turned into a
+    // `use<Name>` selector hook (hooks.session -> useSession) and the raw
+    // `hooks` object is NOT passed through. Session state must therefore be
+    // read with the standard `useSession` prop (or an observable you own, read
+    // via useSyncExternalStore like the translator stores below).
+    function Panel({ t, sessionId, useConversation, useSession, getTranslator, loadOlder }) {
       // Standard props of the session-scoped keyed slot: useConversation is the
       // ConversationSnapshot selector hook; the chat view snapshot carries the
       // assembled conversation nodes and the streaming partial.
@@ -350,7 +351,11 @@ window.__ModuleLoader__.load({
       // if the published snapshot object identity is stable.
       const turns = collectTurns(chat)
       const latestTurn = turns.length ? turns[turns.length - 1].turn : null
-      const sessionSnap = useStoreSafe(hooks && hooks.session)
+      // The standard `useSession` selector hook is the only path to the
+      // session snapshot here: entry-level `hooks` are re-bound by the renderer
+      // into `use<Name>` props (hooks.session arrives undefined), which is why
+      // the old raw-hook read saw hasMore=false forever and never paged.
+      const sessionSnap = useSession ? useSession(s => s) : undefined
 
       const [turnOverrides, setTurnOverrides] = React.useState({})
       const [stepOverrides, setStepOverrides] = React.useState({})
@@ -366,7 +371,13 @@ window.__ModuleLoader__.load({
       }, [sessionId])
 
       // Progressive auto-load of earlier history until the whole session is in
-      // the Chat window. One page at a time; a failed page stops and offers retry.
+      // the Chat window. `session.loadOlder()` (no deferConsumption) fetches one
+      // page and consumes it before settling, so the ChatSnapshot grows; the
+      // snapshot then flips back to 'idle' and the next page is requested.
+      // 'pendingConsumption' belongs to the official Chat's deferred loader
+      // (ui-chat calls loadOlder({ deferConsumption: true })) and is left for
+      // that view to consume. A failed page stops here and offers the retry
+      // button.
       const hasMore = !!(sessionSnap && sessionSnap.hasMore)
       const loadStatus = sessionSnap && sessionSnap.historyLoadStatus
       React.useEffect(() => {
@@ -526,12 +537,15 @@ window.__ModuleLoader__.load({
           try {
             let model = models.get(sessionId)
             if (!model) { model = { steps: new Map() }; models.set(sessionId, model) }
-            const binding = ctx.sessions && typeof ctx.sessions.binding === 'function'
-              ? ctx.sessions.binding(sessionId) : undefined
-            const session = binding && binding.session
             return {
-              hooks: { session: session || undefined },
-              loadOlder: () => { if (session) void session.loadOlder() },
+              // Resolve the binding lazily: the session may be retained after
+              // this inject face was first built (the tab can mount before the
+              // Chat view's reference exists).
+              loadOlder: () => {
+                const b = ctx.sessions && typeof ctx.sessions.binding === 'function'
+                  ? ctx.sessions.binding(sessionId) : undefined
+                if (b && b.session) void b.session.loadOlder()
+              },
               getTranslator: (key) => {
                 let tr = model.steps.get(key)
                 if (!tr) { tr = createTranslator(ctx, sessionId, key, getRemote); model.steps.set(key, tr) }
@@ -553,7 +567,6 @@ window.__ModuleLoader__.load({
               dispose() {},
             }
             return {
-              hooks: { session: undefined },
               loadOlder: () => {},
               getTranslator: () => errTranslator,
             }
