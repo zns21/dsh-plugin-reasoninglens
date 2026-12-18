@@ -21,13 +21,22 @@ window.__ModuleLoader__.load({
       live: 'Thinking…',
       failed: 'Translation unavailable — showing original.',
       turnLabel: 'Turn {n}',
-      stepLabel: 'Step {n}',
+      stepLabelTurn: 'Turn {t} · Step {n}',
       stepCount: '{n} thinking',
       loadingEarlier: 'Loading earlier history…',
       retryLoad: 'Failed to load earlier history — click to retry',
       backToBottom: 'Back to bottom',
       statsTitle: 'Activity',
       statsTurns: '{n} turns',
+      pinOverview: 'Pin',
+      unpinOverview: 'Unpin',
+      themeLabel: 'Theme',
+      themePlain: 'Plain',
+      themeMist: 'Mist',
+      themeLilac: 'Lilac',
+      themeSage: 'Sage',
+      themeApricot: 'Apricot',
+      themeLotus: 'Lotus',
     }
     const zh = {
       title: '思考',
@@ -41,13 +50,22 @@ window.__ModuleLoader__.load({
       live: '思考中…',
       failed: '翻译暂不可用，显示原文。',
       turnLabel: '第 {n} 轮',
-      stepLabel: '第 {n} 步',
+      stepLabelTurn: '第 {t} 轮 · 第 {n} 步',
       stepCount: '{n} 次思考',
       loadingEarlier: '加载更早历史…',
       retryLoad: '加载更早历史失败，点击重试',
       backToBottom: '回到最下方',
       statsTitle: '增量',
       statsTurns: '{n} 轮',
+      pinOverview: '固定',
+      unpinOverview: '取消固定',
+      themeLabel: '主题',
+      themePlain: '素雅',
+      themeMist: '雾蓝',
+      themeLilac: '淡紫',
+      themeSage: '浅绿',
+      themeApricot: '暖杏',
+      themeLotus: '藕粉',
     }
 
     // Split text into translatable fragments (blank-line separated, capped by the remote limit).
@@ -137,14 +155,53 @@ window.__ModuleLoader__.load({
       return turns
     }
 
-    // Session-panel-style activity bar chart: one bar per turn, height scaled
-    // to that turn's thinking count. The newest turn is highlighted.
-    function StatsChart({ turns, t }) {
+    // Pastel colour themes: each entry names a CSS variable set declared in the
+    // stylesheet below; `swatch` is the dot shown on the theme button.
+    const THEMES = [
+      { id: 'plain', label: 'themePlain', swatch: '#a3adba' },
+      { id: 'mist', label: 'themeMist', swatch: '#93b0cd' },
+      { id: 'lilac', label: 'themeLilac', swatch: '#ab9ccb' },
+      { id: 'sage', label: 'themeSage', swatch: '#95b8a2' },
+      { id: 'apricot', label: 'themeApricot', swatch: '#d9b090' },
+      { id: 'lotus', label: 'themeLotus', swatch: '#d0a3b6' },
+    ]
+    const THEME_KEY = 'reasoninglens.theme'
+
+    function loadTheme() {
+      try {
+        const v = window.localStorage.getItem(THEME_KEY)
+        if (THEMES.some(th => th.id === v)) return v
+      } catch (_e) { /* storage unavailable: fall back to the default */ }
+      return 'plain'
+    }
+
+    function saveTheme(id) {
+      try { window.localStorage.setItem(THEME_KEY, id) } catch (_e) { /* ignore */ }
+    }
+
+    function PinIcon({ size = 11 }) {
       const h = React.createElement
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round',
+        strokeLinejoin: 'round', 'aria-hidden': true,
+      }, h('path', { d: 'M5.5 2.5h5l-1 3.8 2.5 2.2v1H9v3.8l-1 1-1-1V9.5H3.5v-1L6 6.3z' }))
+    }
+
+    // Overview: the panel's former title bar + stats chart, folded into one
+    // top summary line ("N turns · M thinking"). Collapsed by default; hover or
+    // keyboard focus reveals the chart as an overlay; the pin button keeps it
+    // open until unpinned (or the session changes / the GUI reloads).
+    function Overview({ turns, t, theme, onTheme, pinned, onPin, loadingOlder }) {
+      const h = React.createElement
+      const [hovered, setHovered] = React.useState(false)
+      const [focused, setFocused] = React.useState(false)
       if (!turns.length) return null
       const counts = turns.map(turn => turn.steps.length)
       const max = Math.max.apply(null, counts) || 1
       const total = counts.reduce((a, b) => a + b, 0)
+      const open = pinned || hovered || focused
+      const summary = fill(t('statsTurns'), turns.length) + ' · ' + fill(t('stepCount'), total)
       const bars = turns.map((turn, i) => {
         const pct = Math.max(8, Math.round(counts[i] / max * 100))
         const newest = i === turns.length - 1
@@ -156,12 +213,58 @@ window.__ModuleLoader__.load({
           style: { height: pct + '%' },
         }))
       })
-      return h('div', { className: 'rib-stats' },
+      const panel = open && h('div', {
+        className: 'rib-overview-panel',
+        id: 'rib-overview-panel',
+        role: 'region',
+        'aria-label': t('statsTitle'),
+      },
         h('div', { className: 'rib-stats-head' },
           h('span', { className: 'rib-stats-title' }, t('statsTitle')),
-          h('span', { className: 'rib-stats-count' }, fill(t('statsTurns'), turns.length) + ' · ' + fill(t('stepCount'), total)),
+          loadingOlder && h('span', { className: 'rib-live' }, t('loadingEarlier')),
+          h('button', {
+            type: 'button',
+            className: 'rib-pin' + (pinned ? ' rib-pin-on' : ''),
+            'aria-pressed': pinned,
+            title: pinned ? t('unpinOverview') : t('pinOverview'),
+            onClick: onPin,
+          }, h(PinIcon, null), pinned ? t('unpinOverview') : t('pinOverview')),
         ),
         h('div', { className: 'rib-chart' }, bars),
+        h('div', { className: 'rib-themes', role: 'group', 'aria-label': t('themeLabel') },
+          h('span', { className: 'rib-themes-label' }, t('themeLabel')),
+          THEMES.map(th => h('button', {
+            key: th.id,
+            type: 'button',
+            className: 'rib-theme' + (theme === th.id ? ' rib-theme-on' : ''),
+            'aria-pressed': theme === th.id,
+            onClick: () => onTheme(th.id),
+          },
+            h('span', { className: 'rib-theme-dot', style: { background: th.swatch } }),
+            t(th.label),
+          )),
+        ),
+      )
+      return h('div', {
+        className: 'rib-overview' + (open ? ' rib-overview-open' : '') + (pinned ? ' rib-overview-pinned' : ''),
+        onMouseEnter: () => setHovered(true),
+        onMouseLeave: () => setHovered(false),
+        onFocus: (e) => {
+          if (e.target && typeof e.target.matches === 'function' && e.target.matches(':focus-visible')) setFocused(true)
+        },
+        onBlur: (e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false)
+        },
+      },
+        h('div', { className: 'rib-overview-bar' },
+          h('button', {
+            type: 'button',
+            className: 'rib-overview-summary',
+            'aria-expanded': open,
+            'aria-controls': 'rib-overview-panel',
+          }, summary),
+        ),
+        panel,
       )
     }
 
@@ -302,9 +405,13 @@ window.__ModuleLoader__.load({
       return String(template).replace('{n}', String(n))
     }
 
+    function fillTurn(template, turnNo, n) {
+      return String(template).replace('{t}', String(turnNo)).replace('{n}', String(n))
+    }
+
     // Level 2: one thinking step. Owns its own translator (per-step translation
     // and per-step original/translated toggle) and its own collapse state.
-    function Step({ step, expanded, onToggle, getTranslator, t }) {
+    function Step({ step, turnNo, expanded, onToggle, getTranslator, t }) {
       const h = React.createElement
       const translator = React.useMemo(() => getTranslator(step.key), [step.key])
       const trans = useStoreSafe(translator && translator.translation)
@@ -315,13 +422,14 @@ window.__ModuleLoader__.load({
       const translated = (view && view.view) === 'translated'
       const text = translated ? ((trans && trans.text) || step.text) : step.text
       const failed = translated && trans && trans.failed
+      const paragraphs = text ? String(text).split(/\n[ \t]*\n+/).filter(p => p.trim()) : []
       return h('div', { className: 'rib-step' },
         h('div', { className: 'rib-step-head' },
           h('button', {
             className: 'rib-twisty',
             onClick: onToggle,
             'aria-expanded': expanded,
-          }, (expanded ? '▾ ' : '▸ ') + fill(t('stepLabel'), step.step)),
+          }, (expanded ? '▾ ' : '▸ ') + fillTurn(t('stepLabelTurn'), turnNo, step.step)),
           step.running && h('span', { className: 'rib-live' }, t('live')),
           expanded && h('button', {
             className: 'rib-btn',
@@ -329,7 +437,10 @@ window.__ModuleLoader__.load({
           }, translated ? t('viewOriginal') : t('viewTranslated')),
         ),
         expanded && h('div', { className: 'rib-step-body' },
-          h('div', { className: 'rib-text' }, text || t('empty')),
+          h('div', { className: 'rib-text' },
+            paragraphs.length
+              ? paragraphs.map((p, i) => h('p', { className: 'rib-para', key: 'p-' + i }, p))
+              : t('empty')),
           failed && h('div', { className: 'rib-fail' }, t('failed')),
         ),
       )
@@ -360,6 +471,8 @@ window.__ModuleLoader__.load({
       const [turnOverrides, setTurnOverrides] = React.useState({})
       const [stepOverrides, setStepOverrides] = React.useState({})
       const [followBottom, setFollowBottom] = React.useState(true)
+      const [pinned, setPinned] = React.useState(false)
+      const [theme, setTheme] = React.useState(loadTheme)
       const bodyRef = React.useRef(null)
       const draggingRef = React.useRef(false)
 
@@ -368,7 +481,10 @@ window.__ModuleLoader__.load({
         setFollowBottom(true)
         setTurnOverrides({})
         setStepOverrides({})
+        setPinned(false)
       }, [sessionId])
+
+      const chooseTheme = (id) => { setTheme(id); saveTheme(id) }
 
       // Progressive auto-load of earlier history until the whole session is in
       // the Chat window. `session.loadOlder()` (no deferConsumption) fetches one
@@ -436,6 +552,7 @@ window.__ModuleLoader__.load({
           te && turn.steps.map(step => h(Step, {
             key: step.key,
             step,
+            turnNo: turn.turn,
             expanded: stepExpanded(step.key),
             onToggle: () => toggleStep(step.key),
             getTranslator,
@@ -452,12 +569,17 @@ window.__ModuleLoader__.load({
         }, t('retryLoad')))
       }
 
-      return h('div', { className: 'rib-root' },
-        h('div', { className: 'rib-head' },
-          h('span', { className: 'rib-title' }, t('title')),
-          sessionSnap && sessionSnap.loadingOlder && h('span', { className: 'rib-live' }, t('loadingEarlier')),
-        ),
-        h(StatsChart, { turns, t }),
+      return h('div', { className: 'rib-root', 'data-rib-theme': theme },
+        h(Overview, {
+          key: 'overview-' + sessionId,
+          turns,
+          t,
+          theme,
+          pinned,
+          onTheme: chooseTheme,
+          onPin: () => setPinned(p => !p),
+          loadingOlder: !!(sessionSnap && sessionSnap.loadingOlder),
+        }),
         h('div', {
           className: 'rib-body',
           ref: bodyRef,
@@ -582,35 +704,61 @@ window.__ModuleLoader__.load({
   meta: () => ({
     stylesheets: {
       'src/client/reasoning.css': {
-        text: () => '.rib-root{position:relative;display:flex;flex-direction:column;height:100%;box-sizing:border-box;padding:8px 10px;gap:8px;color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size,13px)}' +
-          '.rib-head{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap}' +
-          '.rib-title{font-weight:600;flex:1;min-width:60px}' +
-          '.rib-live{color:var(--dsw-alias-label-tertiary);font-style:italic}' +
-          '.rib-btn{border:0;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;padding:4px 6px;border-radius:var(--dsw-radius-md,4px);font-size:12px;font-family:inherit}' +
-          '.rib-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-primary)}' +
-          '.rib-body{white-space:normal;overflow:auto;flex:1;min-height:0;line-height:1.6}' +
-          '.rib-stats{flex:none;border:1px solid var(--dsw-alias-border-subtle,rgba(127,127,127,.25));border-radius:var(--dsw-radius-md,6px);padding:6px 8px;background:var(--dsw-alias-bg-subtle,rgba(127,127,127,.05))}' +
-          '.rib-stats-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;margin-bottom:6px}' +
-          '.rib-stats-title{font-weight:600;font-size:12px}' +
-          '.rib-stats-count{color:var(--dsw-alias-label-tertiary);font-size:11px}' +
-          '.rib-chart{display:flex;align-items:flex-end;gap:2px;height:34px}' +
-          '.rib-bar-col{flex:1;min-width:2px;height:100%;display:flex;align-items:flex-end}' +
-          '.rib-bar{width:100%;border-radius:2px 2px 0 0;background:var(--dsw-alias-brand-fg,var(--dsw-alias-accent,#3a7afe));opacity:.55}' +
-          '.rib-bar-new{opacity:1}' +
-          '.rib-turn{margin-bottom:6px;border:1px solid var(--dsw-alias-border-subtle,rgba(127,127,127,.25));border-radius:var(--dsw-radius-md,6px);overflow:hidden;background:var(--dsw-alias-bg-subtle,rgba(127,127,127,.04))}' +
-          '.rib-turn-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px 8px;background:var(--dsw-alias-bg-hover,rgba(127,127,127,.06))}' +
-          '.rib-count{color:var(--dsw-alias-label-tertiary);font-size:12px;margin-left:auto}' +
-          '.rib-step{margin:0;border-top:1px solid var(--dsw-alias-border-subtle,rgba(127,127,127,.2))}' +
-          '.rib-step-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px 8px 3px 14px}' +
-          '.rib-twisty{border:0;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;padding:2px 4px;font-family:inherit;font-size:12px;text-align:left}' +
-          '.rib-twisty:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-primary)}' +
-          '.rib-turn-twisty{font-weight:600}' +
-          '.rib-text{white-space:pre-wrap;word-break:break-word;line-height:1.6;font-family:inherit}' +
-          '.rib-step-body{margin:0;padding:2px 10px 8px 14px}' +
-          '.rib-empty{color:var(--dsw-alias-label-tertiary);text-align:center;margin-top:24px}' +
-          '.rib-fail{color:var(--dsw-alias-label-tertiary);font-size:var(--dsh-content-font-size-secondary,12px);margin-top:8px}' +
-          '.rib-retry{margin-top:8px}' +
-          '.rib-back{position:absolute;right:14px;bottom:14px;background:var(--dsw-alias-bg-elevated,rgba(127,127,127,.14));border:1px solid var(--dsw-alias-border-subtle,rgba(127,127,127,.3));padding:4px 10px;border-radius:999px;font-size:12px}',
+        text: () => [
+          // Root + pastel accent tokens (overridden per theme below).
+          '.rib-root{--rib-accent:#8b95a5;position:relative;display:flex;flex-direction:column;height:100%;box-sizing:border-box;padding:6px 12px 10px;gap:8px;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family,inherit);font-size:var(--dsh-content-font-size,13px)}',
+          '.rib-root[data-rib-theme="mist"]{--rib-accent:#7f9fc4}',
+          '.rib-root[data-rib-theme="lilac"]{--rib-accent:#a08fc9}',
+          '.rib-root[data-rib-theme="sage"]{--rib-accent:#86ad98}',
+          '.rib-root[data-rib-theme="apricot"]{--rib-accent:#d3a27e}',
+          '.rib-root[data-rib-theme="lotus"]{--rib-accent:#c98fa8}',
+          '.rib-root *{box-sizing:border-box}',
+          '.rib-live{color:var(--dsw-alias-label-tertiary);font-style:italic;font-size:12px}',
+          '.rib-btn{border:0;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;padding:3px 7px;border-radius:999px;font-size:12px;line-height:1.5;font-family:inherit}',
+          '.rib-btn:hover{background:color-mix(in srgb,var(--rib-accent) 11%,transparent);color:var(--dsw-alias-label-primary)}',
+          // Overview: top summary line, chart overlay on hover/focus, pinned by button.
+          '.rib-overview{position:relative;flex:none;z-index:5}',
+          '.rib-overview-bar{display:flex;align-items:center;min-height:26px}',
+          '.rib-overview-summary{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:default;padding:3px 8px 3px 6px;margin-left:-6px;border-radius:999px;font:inherit;font-size:12px;line-height:1.5;letter-spacing:.01em;font-variant-numeric:tabular-nums;transition:background-color .15s ease,color .15s ease}',
+          '.rib-overview-summary::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--rib-accent);opacity:.75}',
+          '.rib-overview-open .rib-overview-summary,.rib-overview-summary:hover{color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--rib-accent) 9%,transparent)}',
+          '.rib-overview-panel{position:absolute;left:0;top:100%;width:100%;min-width:180px;padding:9px 11px 9px;border-radius:10px;background:color-mix(in srgb,var(--rib-accent) 6%,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)));border:1px solid color-mix(in srgb,var(--rib-accent) 28%,var(--dsw-alias-border-l2,rgba(127,127,127,.25)));box-shadow:0 8px 22px rgba(0,0,0,.09),0 1px 3px rgba(0,0,0,.05)}',
+          '.rib-stats-head{display:flex;align-items:center;gap:6px;margin-bottom:7px;min-height:20px}',
+          '.rib-stats-title{font-weight:500;font-size:11px;letter-spacing:.05em;color:var(--dsw-alias-label-tertiary)}',
+          '.rib-pin{margin-left:auto;display:inline-flex;align-items:center;gap:4px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;font:inherit;font-size:11px;line-height:1.4;padding:2px 7px;border-radius:999px}',
+          '.rib-pin:hover{background:color-mix(in srgb,var(--rib-accent) 12%,transparent);color:var(--dsw-alias-label-secondary)}',
+          '.rib-pin-on{color:var(--dsw-alias-label-secondary);border-color:color-mix(in srgb,var(--rib-accent) 38%,transparent);background:color-mix(in srgb,var(--rib-accent) 12%,transparent)}',
+          '.rib-chart{display:flex;align-items:flex-end;gap:1px;height:36px}',
+          '.rib-bar-col{flex:1 1 0;min-width:0;height:100%;display:flex;align-items:flex-end}',
+          '.rib-bar{width:100%;border-radius:3px 3px 1px 1px;background:var(--rib-accent);opacity:.4}',
+          '.rib-bar-new{opacity:.82}',
+          '.rib-themes{display:flex;align-items:center;gap:2px;flex-wrap:wrap;margin-top:9px;padding-top:7px;border-top:1px solid color-mix(in srgb,var(--rib-accent) 16%,transparent)}',
+          '.rib-themes-label{font-size:11px;color:var(--dsw-alias-label-tertiary);margin:0 4px 0 0}',
+          '.rib-theme{display:inline-flex;align-items:center;gap:4px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:1.4;padding:2px 7px 2px 5px;border-radius:999px;cursor:pointer}',
+          '.rib-theme:hover{background:color-mix(in srgb,var(--rib-accent) 10%,transparent)}',
+          '.rib-theme-on{border-color:color-mix(in srgb,var(--rib-accent) 48%,transparent);background:color-mix(in srgb,var(--rib-accent) 10%,transparent);color:var(--dsw-alias-label-primary)}',
+          '.rib-theme-dot{width:9px;height:9px;border-radius:50%;display:inline-block;box-shadow:inset 0 0 0 1px rgba(0,0,0,.08)}',
+          // Body: readable typography for long-form reasoning.
+          '.rib-body{white-space:normal;overflow:auto;flex:1;min-height:0;line-height:1.75;scrollbar-gutter:stable}',
+          '.rib-turn{margin:0 0 8px;border:1px solid color-mix(in srgb,var(--rib-accent) 20%,var(--dsw-alias-border-l2,rgba(127,127,127,.25)));border-radius:9px;overflow:hidden;background:color-mix(in srgb,var(--rib-accent) 4%,transparent)}',
+          '.rib-turn-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px 8px 5px 6px;background:color-mix(in srgb,var(--rib-accent) 8%,transparent)}',
+          '.rib-count{color:var(--dsw-alias-label-tertiary);font-size:11.5px;margin-left:auto;font-variant-numeric:tabular-nums}',
+          '.rib-step{margin:0;border-top:1px solid color-mix(in srgb,var(--rib-accent) 14%,transparent)}',
+          '.rib-step-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px 4px 10px}',
+          '.rib-twisty{border:0;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;padding:2px 5px;font-family:inherit;font-size:12px;line-height:1.5;text-align:left;border-radius:6px;letter-spacing:.01em}',
+          '.rib-twisty:hover{background:color-mix(in srgb,var(--rib-accent) 10%,transparent);color:var(--dsw-alias-label-primary)}',
+          '.rib-turn-twisty{font-weight:600}',
+          '.rib-step-head .rib-twisty{color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}',
+          '.rib-step-head .rib-twisty:hover{color:var(--dsw-alias-label-primary)}',
+          '.rib-step-body{margin:0;padding:2px 12px 10px 16px}',
+          '.rib-text{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;line-height:1.75;letter-spacing:.012em;font-family:var(--dsw-font-family,inherit);color:var(--dsw-alias-label-primary);text-align:start}',
+          '.rib-para{margin:0 0 .72em}',
+          '.rib-para:last-child{margin-bottom:0}',
+          '.rib-empty{color:var(--dsw-alias-label-tertiary);text-align:center;margin-top:24px}',
+          '.rib-fail{color:var(--dsw-alias-label-tertiary);font-size:var(--dsh-content-font-size-secondary,12px);margin-top:6px;font-style:italic}',
+          '.rib-retry{margin-top:8px}',
+          '.rib-back{position:absolute;right:14px;bottom:12px;background:color-mix(in srgb,var(--rib-accent) 6%,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)));border:1px solid color-mix(in srgb,var(--rib-accent) 28%,var(--dsw-alias-border-l2,rgba(127,127,127,.3)));box-shadow:0 2px 8px rgba(0,0,0,.08);padding:4px 10px;border-radius:999px;font-size:12px}',
+        ].join(''),
       },
     },
   }),
