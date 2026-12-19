@@ -39,6 +39,19 @@ window.__ModuleLoader__.load({
       themeSage: 'Sage',
       themeApricot: 'Apricot',
       themeLotus: 'Lotus',
+      fontLabel: 'Font',
+      fontFamilyLabel: 'Family',
+      fontDefault: 'Default',
+      fontSans: 'Sans',
+      fontSerif: 'Serif',
+      fontKai: 'Kai',
+      fontMono: 'Mono',
+      fontSizeLabel: 'Size',
+      fontSizeDefault: 'Default',
+      lineHeightLabel: 'Line',
+      lineCompact: 'Tight',
+      lineNormal: 'Normal',
+      lineLoose: 'Loose',
     }
     const zh = {
       title: 'ReasoningLens',
@@ -70,6 +83,19 @@ window.__ModuleLoader__.load({
       themeSage: '浅绿',
       themeApricot: '暖杏',
       themeLotus: '藕粉',
+      fontLabel: '字体',
+      fontFamilyLabel: '字体',
+      fontDefault: '跟随默认',
+      fontSans: '无衬线',
+      fontSerif: '宋体',
+      fontKai: '楷体',
+      fontMono: '等宽',
+      fontSizeLabel: '字号',
+      fontSizeDefault: '默认',
+      lineHeightLabel: '行高',
+      lineCompact: '紧凑',
+      lineNormal: '标准',
+      lineLoose: '宽松',
     }
 
     // Split text into translatable fragments (blank-line separated, capped by the remote limit).
@@ -176,6 +202,33 @@ window.__ModuleLoader__.load({
     const OV_HEIGHT_DEFAULT = 132
     // With the theme picker open the card needs room for two extra rows.
     const OV_HEIGHT_THEMES = 184
+    // The font preset panel (family / size / line height rows) needs more room;
+    // while it is open the chart gives way instead of the card clipping it.
+    const OV_HEIGHT_FONT = 232
+
+    // Body reading presets (reasoning text only). Every font stack is made of
+    // system fonts installed on the machine; no font file is bundled, served
+    // or cached by the plugin. 'default' keeps DSH's own font family and size.
+    const FONTS = [
+      { id: 'default', label: 'fontDefault', stack: '' },
+      { id: 'sans', label: 'fontSans', stack: '"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif' },
+      { id: 'serif', label: 'fontSerif', stack: '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", SimSun, "宋体", Georgia, "Times New Roman", serif' },
+      { id: 'kai', label: 'fontKai', stack: 'KaiTi, "楷体", "Kaiti SC", STKaiti, "AR PL UKai CN", "FangSong", serif' },
+      { id: 'mono', label: 'fontMono', stack: '"Cascadia Mono", Consolas, "SF Mono", Menlo, "Noto Sans Mono CJK SC", "Courier New", monospace' },
+    ]
+    // 0 = follow the DSH content font size.
+    const FONT_SIZES = [0, 12, 13, 14, 15, 16, 17, 18]
+    const LINE_HEIGHTS = [
+      { id: 'compact', label: 'lineCompact', value: '1.55' },
+      { id: 'normal', label: 'lineNormal', value: '1.75' },
+      { id: 'loose', label: 'lineLoose', value: '2' },
+    ]
+    const FONT_KEYS = {
+      family: 'reasoninglens.fontFamily',
+      size: 'reasoninglens.fontSize',
+      leading: 'reasoninglens.lineHeight',
+    }
+    const FONT_DEFAULT = { family: 'default', size: 0, leading: 'normal' }
 
     function loadTheme() {
       try {
@@ -207,6 +260,28 @@ window.__ModuleLoader__.load({
       try { window.localStorage.setItem(OV_HEIGHT_KEY, String(clampOverviewHeight(value))) } catch (_e) { /* ignore */ }
     }
 
+    function loadFontPrefs() {
+      const prefs = { family: FONT_DEFAULT.family, size: FONT_DEFAULT.size, leading: FONT_DEFAULT.leading }
+      try {
+        const family = window.localStorage.getItem(FONT_KEYS.family)
+        if (FONTS.some(f => f.id === family)) prefs.family = family
+        const rawSize = window.localStorage.getItem(FONT_KEYS.size)
+        const size = rawSize === null ? NaN : Number(rawSize)
+        if (FONT_SIZES.indexOf(size) >= 0) prefs.size = size
+        const leading = window.localStorage.getItem(FONT_KEYS.leading)
+        if (LINE_HEIGHTS.some(l => l.id === leading)) prefs.leading = leading
+      } catch (_e) { /* storage unavailable: keep defaults */ }
+      return prefs
+    }
+
+    function saveFontPrefs(prefs) {
+      try {
+        window.localStorage.setItem(FONT_KEYS.family, prefs.family)
+        window.localStorage.setItem(FONT_KEYS.size, String(prefs.size))
+        window.localStorage.setItem(FONT_KEYS.leading, prefs.leading)
+      } catch (_e) { /* ignore */ }
+    }
+
     function PinIcon({ size = 11 }) {
       const h = React.createElement
       return h('svg', {
@@ -230,6 +305,18 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function FontIcon({ size = 13 }) {
+      const h = React.createElement
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round',
+        strokeLinejoin: 'round', 'aria-hidden': true,
+      },
+        h('path', { d: 'M3 4.2h4.2M5.1 4.2v7.6M3.9 11.8h2.4' }),
+        h('path', { d: 'M9.2 6.4h4.1M11.25 6.4v5.4M10.3 11.8h1.9' }),
+      )
+    }
+
     // Overview: one rounded card that holds the summary ("N turns · M thinking")
     // and the two icon buttons (theme, pin). Collapsed by default it shows only
     // that header row (no chart at all); hover, keyboard focus, an open theme
@@ -237,16 +324,18 @@ window.__ModuleLoader__.load({
     // (and the theme row when the palette button is open), pushing the body
     // instead of covering its turn header. The chart columns flex with the
     // sidebar width; the axis labels degrade full → number → hidden by width.
-    function Overview({ turns, t, theme, onTheme, pinned, onPin, loadingOlder, height, onResize }) {
+    function Overview({ turns, t, theme, onTheme, pinned, onPin, loadingOlder, height, onResize, fontPrefs, onFontPrefs }) {
       const h = React.createElement
       const [hovered, setHovered] = React.useState(false)
       const [focused, setFocused] = React.useState(false)
       const [themesOpen, setThemesOpen] = React.useState(false)
+      const [fontOpen, setFontOpen] = React.useState(false)
       const [chartBox, setChartBox] = React.useState({ w: 0, h: 0 })
       const chartRef = React.useRef(null)
       const dragRef = React.useRef(null)
-      const open = pinned || hovered || focused || themesOpen
-      const openHeight = themesOpen ? Math.max(height, OV_HEIGHT_THEMES) : height
+      const open = pinned || hovered || focused || themesOpen || fontOpen
+      const openHeight = themesOpen ? Math.max(height, OV_HEIGHT_THEMES) : fontOpen ? Math.max(height, OV_HEIGHT_FONT) : height
+      const currentFont = FONTS.filter(f => f.id === fontPrefs.family)[0] || FONTS[0]
       // Measure the chart viewport so columns flex with the window width and
       // bars scale to the real available height (card height is user-adjustable).
       React.useLayoutEffect(() => {
@@ -392,15 +481,15 @@ window.__ModuleLoader__.load({
         className: 'rib-overview' + (open ? ' rib-overview-open' : '') + (pinned ? ' rib-overview-pinned' : ''),
         style: open ? { height: Math.round(openHeight) + 'px' } : undefined,
         onMouseEnter: () => setHovered(true),
-        onMouseLeave: () => { setHovered(false); setThemesOpen(false) },
+        onMouseLeave: () => { setHovered(false); setThemesOpen(false); setFontOpen(false) },
         onFocus: (e) => {
           if (e.target && typeof e.target.matches === 'function' && e.target.matches(':focus-visible')) setFocused(true)
         },
         onBlur: (e) => {
-          if (!e.currentTarget.contains(e.relatedTarget)) { setFocused(false); setThemesOpen(false) }
+          if (!e.currentTarget.contains(e.relatedTarget)) { setFocused(false); setThemesOpen(false); setFontOpen(false) }
         },
         onKeyDown: (e) => {
-          if (e.key === 'Escape') { setThemesOpen(false); setHovered(false) }
+          if (e.key === 'Escape') { setThemesOpen(false); setFontOpen(false); setHovered(false) }
         },
       },
         h('div', { className: 'rib-overview-bar' },
@@ -413,13 +502,23 @@ window.__ModuleLoader__.load({
           h('div', { className: 'rib-overview-actions' },
             h('button', {
               type: 'button',
+              className: 'rib-ov-btn' + (fontOpen ? ' rib-ov-btn-on' : ''),
+              'aria-label': t('fontLabel') + ' · ' + t(currentFont.label) + (fontPrefs.size ? ' ' + fontPrefs.size + 'px' : ''),
+              'aria-haspopup': 'true',
+              'aria-expanded': fontOpen,
+              'aria-controls': 'rib-font-panel',
+              title: t('fontLabel') + ' · ' + t(currentFont.label) + (fontPrefs.size ? ' ' + fontPrefs.size + 'px' : ''),
+              onClick: () => { setThemesOpen(false); setFontOpen(o => !o) },
+            }, h(FontIcon, { size: 13 })),
+            h('button', {
+              type: 'button',
               className: 'rib-ov-btn' + (themesOpen ? ' rib-ov-btn-on' : ''),
               'aria-label': t('themeLabel') + ' · ' + t(currentTheme.label),
               'aria-haspopup': 'true',
               'aria-expanded': themesOpen,
               'aria-controls': 'rib-theme-row',
               title: t('themeLabel') + ' · ' + t(currentTheme.label),
-              onClick: () => setThemesOpen(o => !o),
+              onClick: () => { setFontOpen(false); setThemesOpen(o => !o) },
             }, h(PaletteIcon, { size: 13 })),
             h('button', {
               type: 'button',
@@ -432,6 +531,46 @@ window.__ModuleLoader__.load({
           ),
         ),
         open && h('div', { className: 'rib-overview-body' }, details),
+        fontOpen && h('div', {
+          className: 'rib-fonts', id: 'rib-font-panel', role: 'group', 'aria-label': t('fontLabel'),
+        },
+          h('div', { className: 'rib-font-row', role: 'group', 'aria-label': t('fontFamilyLabel') },
+            h('span', { className: 'rib-font-row-label' }, t('fontFamilyLabel')),
+            FONTS.map(f => h('button', {
+              key: f.id,
+              type: 'button',
+              className: 'rib-font-opt' + (fontPrefs.family === f.id ? ' rib-font-opt-on' : ''),
+              'aria-pressed': fontPrefs.family === f.id,
+              'data-rib-font-family': f.id,
+              title: t(f.label),
+              onClick: () => onFontPrefs({ ...fontPrefs, family: f.id }),
+            }, t(f.label))),
+          ),
+          h('div', { className: 'rib-font-row', role: 'group', 'aria-label': t('fontSizeLabel') },
+            h('span', { className: 'rib-font-row-label' }, t('fontSizeLabel')),
+            FONT_SIZES.map(size => h('button', {
+              key: size,
+              type: 'button',
+              className: 'rib-font-opt' + (fontPrefs.size === size ? ' rib-font-opt-on' : ''),
+              'aria-pressed': fontPrefs.size === size,
+              'data-rib-font-size': size,
+              title: size ? size + 'px' : t('fontSizeDefault'),
+              onClick: () => onFontPrefs({ ...fontPrefs, size }),
+            }, size ? String(size) : t('fontSizeDefault'))),
+          ),
+          h('div', { className: 'rib-font-row', role: 'group', 'aria-label': t('lineHeightLabel') },
+            h('span', { className: 'rib-font-row-label' }, t('lineHeightLabel')),
+            LINE_HEIGHTS.map(l => h('button', {
+              key: l.id,
+              type: 'button',
+              className: 'rib-font-opt' + (fontPrefs.leading === l.id ? ' rib-font-opt-on' : ''),
+              'aria-pressed': fontPrefs.leading === l.id,
+              'data-rib-line-height': l.id,
+              title: t(l.label) + ' ' + l.value,
+              onClick: () => onFontPrefs({ ...fontPrefs, leading: l.id }),
+            }, t(l.label))),
+          ),
+        ),
         handle,
       )
     }
@@ -638,6 +777,7 @@ window.__ModuleLoader__.load({
       const [pinned, setPinned] = React.useState(false)
       const [theme, setTheme] = React.useState(loadTheme)
       const [overviewHeight, setOverviewHeight] = React.useState(loadOverviewHeight)
+      const [fontPrefs, setFontPrefs] = React.useState(loadFontPrefs)
       const bodyRef = React.useRef(null)
       const draggingRef = React.useRef(false)
 
@@ -650,6 +790,15 @@ window.__ModuleLoader__.load({
       }, [sessionId])
 
       const chooseTheme = (id) => { setTheme(id); saveTheme(id) }
+      const chooseFontPrefs = (next) => {
+        const safe = {
+          family: FONTS.some(f => f.id === next.family) ? next.family : FONT_DEFAULT.family,
+          size: FONT_SIZES.indexOf(next.size) >= 0 ? next.size : FONT_DEFAULT.size,
+          leading: LINE_HEIGHTS.some(l => l.id === next.leading) ? next.leading : FONT_DEFAULT.leading,
+        }
+        setFontPrefs(safe)
+        saveFontPrefs(safe)
+      }
       const resizeOverview = (value) => {
         const next = clampOverviewHeight(value)
         setOverviewHeight(next)
@@ -738,7 +887,13 @@ window.__ModuleLoader__.load({
         }, t('retryLoad')))
       }
 
-      return h('div', { className: 'rib-root', 'data-rib-theme': theme },
+      const currentFont = FONTS.filter(f => f.id === fontPrefs.family)[0] || FONTS[0]
+      const currentLeading = LINE_HEIGHTS.filter(l => l.id === fontPrefs.leading)[0] || LINE_HEIGHTS[1]
+      const rootStyle = { '--rib-reading-font': currentFont.stack || 'var(--dsw-font-family, inherit)' }
+      if (fontPrefs.size) rootStyle['--rib-reading-size'] = fontPrefs.size + 'px'
+      rootStyle['--rib-reading-leading'] = currentLeading.value
+
+      return h('div', { className: 'rib-root', 'data-rib-theme': theme, 'data-rib-font': currentFont.id, style: rootStyle },
         h(Overview, {
           key: 'overview-' + sessionId,
           turns,
@@ -750,6 +905,8 @@ window.__ModuleLoader__.load({
           loadingOlder: !!(sessionSnap && sessionSnap.loadingOlder),
           height: overviewHeight,
           onResize: resizeOverview,
+          fontPrefs,
+          onFontPrefs: chooseFontPrefs,
         }),
         h('div', {
           className: 'rib-body',
@@ -932,6 +1089,13 @@ window.__ModuleLoader__.load({
           '.rib-theme:hover{background:color-mix(in srgb,var(--rib-accent) 10%,transparent)}',
           '.rib-theme-on{border-color:color-mix(in srgb,var(--rib-accent) 48%,transparent);background:color-mix(in srgb,var(--rib-accent) 10%,transparent);color:var(--dsw-alias-label-primary)}',
           '.rib-theme-dot{width:9px;height:9px;border-radius:50%;display:inline-block;box-shadow:inset 0 0 0 1px rgba(0,0,0,.08)}',
+          '.rib-fonts{flex:none;display:flex;flex-direction:column;gap:5px;margin:0 6px;padding:6px 4px 10px;border-top:1px solid color-mix(in srgb,var(--rib-accent) 16%,transparent)}',
+          '.rib-font-row{display:flex;align-items:center;gap:3px;flex-wrap:wrap;min-height:21px}',
+          '.rib-font-row-label{flex:none;min-width:30px;font-size:10.5px;line-height:1.4;color:var(--dsw-alias-label-tertiary);letter-spacing:.02em}',
+          '.rib-font-opt{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:21px;padding:0 6px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:1.3;cursor:pointer;white-space:nowrap}',
+          '.rib-font-opt:hover{background:color-mix(in srgb,var(--rib-accent) 10%,transparent)}',
+          '.rib-font-opt:focus-visible{outline:2px solid color-mix(in srgb,var(--rib-accent) 55%,transparent);outline-offset:1px}',
+          '.rib-font-opt-on{border-color:color-mix(in srgb,var(--rib-accent) 48%,transparent);background:color-mix(in srgb,var(--rib-accent) 10%,transparent);color:var(--dsw-alias-label-primary)}',
           // Body: readable typography for long-form reasoning.
           '.rib-body{white-space:normal;overflow:auto;flex:1;min-height:0;line-height:1.75;scrollbar-width:thin;padding:0 0 14px}',
           '.rib-body::-webkit-scrollbar,.rib-chart::-webkit-scrollbar{width:6px;height:6px}',
@@ -949,7 +1113,7 @@ window.__ModuleLoader__.load({
           '.rib-step-head .rib-twisty{color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}',
           '.rib-step-head .rib-twisty:hover{color:var(--dsw-alias-label-primary)}',
           '.rib-step-body{margin:0;padding:2px 12px 10px 16px}',
-          '.rib-text{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;line-height:1.75;letter-spacing:.012em;font-family:var(--dsw-font-family,inherit);color:var(--dsw-alias-label-primary);text-align:justify;text-justify:inter-ideograph;-webkit-text-align-last:left;text-align-last:left}',
+          '.rib-text{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;line-height:var(--rib-reading-leading,1.75);letter-spacing:.012em;font-family:var(--rib-reading-font,var(--dsw-font-family,inherit));font-size:var(--rib-reading-size,inherit);color:var(--dsw-alias-label-primary);text-align:justify;text-justify:inter-ideograph;-webkit-text-align-last:left;text-align-last:left}',
           '.rib-para{margin:0 0 .72em}',
           '.rib-para:last-child{margin-bottom:0}',
           '.rib-empty{color:var(--dsw-alias-label-tertiary);text-align:center;margin-top:24px}',

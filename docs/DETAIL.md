@@ -10,6 +10,7 @@
 - **步骤标题标第几次思考**：轮标题仍是「第 N 轮」，每个步骤标题显示「第 N 次思考」（`stepLabelTurn`，英文 `Thinking {n}`），不再显示步序；跨轮滚动时轮头钉在正文顶端，位置不丢。
 - **排版**：正文按空行分段，行高 1.75、段距舒展，长词/URL 自动换行，沿用 DSH 文本色；正文两端对齐（`text-align: justify`）、末行左对齐，中英混排更齐整。
 - **总览**：顶部圆角卡片默认收起只显示「N 轮 · M 次思考」摘要，悬停/聚焦/固定后展开柱状图：每柱顶部标该轮思考次数（紧贴柱顶，并随宽度和高度不足自动隐藏，悬停柱组仍可看完整数字），底部标「第 x 轮」；展开后卡片底部手柄可拖动或在聚焦后按 ↑/↓（每次 10px、`Home` 最小 112px、`End` 最大 380px）调整总览高度，高度记在本机。
+- **字体预设**：总览头行的「字体」图标点开三行预设（字体族：跟随默认 / 无衬线 / 宋体 / 楷体 / 等宽；字号：默认 / 12–18px；行高：紧凑 1.55 / 标准 1.75 / 宽松 2），只作用于思考正文；全部用系统字体栈，不打包任何字体文件；选择记在 localStorage，刷新和多会话共享。
 - **轮头常显**：轮标题行 sticky 贴在正文滚动区顶部，当前轮的块头在被滚动时始终可见；思考块展开后底边完整画出（不裁切）。
 - **中文翻译**：思考正文自动翻译成中文（按空行分段，超过服务上限时再切分）；点「查看原文 / 查看译文」切换。翻译失败自动回退原文并提示。
 - **互不干扰**：官方 Think 行、工具区、会话内容均不改；翻译复用已启用的官方思考翻译服务，不新增付费接口。
@@ -37,6 +38,7 @@
 - 宽度与滚动条：`.rib-root` 左右 padding 2px、正文与柱图用细滚动条（6px webkit + `scrollbar-width:thin`，取消 `scrollbar-gutter`），让思考块与总览块尽量贴近侧栏边界；柱图列改为弹性 `flex:1 1 0; min-width:10px` + gap 1px，随侧栏宽度自适应；展开时 `ResizeObserver` 测量视口宽高：底部标签按列宽分档：够宽显示「第x轮」，较窄只显示数字，再窄则不渲染标签（悬停提示仍保留完整轮次与次数）；顶部次数仅在列宽足够（`colW >= 2 + 6.2*maxCountDigits`）且图表高度 ≥30px 时渲染；轮多放不下时横向滚动并自动对齐最新柱。
 - 总览高度：`OV_HEIGHT_MIN=112`、`OV_HEIGHT_MAX=380`、`OV_HEIGHT_DEFAULT=132`、主题行打开时至少 `OV_HEIGHT_THEMES=184`；`.rib-resize` 手柄支持指针拖动（`setPointerCapture`）与键盘 `ArrowUp`/`ArrowDown`（±10）、`Home`/`End`；`clampOverviewHeight` 钳制；存 `localStorage['reasoninglens.overviewHeight']`，刷新后仍在；收起态不渲染手柄。
 - 正文两端对齐：`.rib-text` 设置 `text-align:justify; text-justify:inter-ideograph; -webkit-text-align-last:left; text-align-last:left`。
+- 字体预设（方案 A）：`FONTS` 5 档系统字体栈 + `FONT_SIZES=[0,12..18]` + `LINE_HEIGHTS` 3 档；总览头行左侧新增 `FontIcon` 按钮（`aria-label`「字体 · 当前字体 字号px」），点开在卡片底部追加 `#rib-font-panel`（`rib-fonts` 三行，选项 `aria-pressed`），打开时卡片至少 232px（`OV_HEIGHT_FONT`），与主题面板互斥；`Panel` 的 `fontPrefs` 存 `localStorage['reasoninglens.fontFamily' / 'reasoninglens.fontSize' / 'reasoninglens.lineHeight']`，非法值回落默认 `{family:'default', size:0, leading:'normal'}`；根 `.rib-root` 内联 `--rib-reading-font` / `--rib-reading-size` / `--rib-reading-leading`（`data-rib-font` 标记当前族），仅 `.rib-text` 消费；不改标题、图表、主题。实测（2026-12-19）：控件状态/刷新与跨会话持久化、段落高度随 16px 宽松 / 12px 宽松 / 12px 紧凑 变化（516 / 284 / 224 设备px，回默认 363）均通过；字体族实际字形未能由 UIA 判定，需目视。
 
 ## 已知限制
 
