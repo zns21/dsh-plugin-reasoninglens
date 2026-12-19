@@ -204,19 +204,45 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // Overview: the panel's former title bar + stats chart, folded into one
-    // top summary line ("N turns · M thinking") next to a theme button and a
-    // pin button. Collapsed by default (pill + two icons only); hover, keyboard
-    // focus, an open theme picker or the pin button reveal the full block
-    // in flow, pushing the body instead of covering its turn header. The pin
-    // keeps it open until unpinned (or the session changes / the GUI reloads).
+    // Overview: one rounded card that holds the summary ("N turns · M thinking")
+    // and the two icon buttons (theme, pin). Collapsed by default it shows only
+    // that header row (no chart at all); hover, keyboard focus, an open theme
+    // picker or the pin button expand the same card in flow with the chart
+    // (and the theme row when the palette button is open), pushing the body
+    // instead of covering its turn header. The chart columns flex with the
+    // sidebar width; the axis labels degrade full → number → hidden by width.
     function Overview({ turns, t, theme, onTheme, pinned, onPin, loadingOlder }) {
       const h = React.createElement
       const [hovered, setHovered] = React.useState(false)
       const [focused, setFocused] = React.useState(false)
       const [themesOpen, setThemesOpen] = React.useState(false)
+      const [chartWidth, setChartWidth] = React.useState(0)
       const chartRef = React.useRef(null)
       const open = pinned || hovered || focused || themesOpen
+      // Measure the chart viewport so columns flex with the window width and
+      // the axis labels can pick their tier from the real available width.
+      React.useLayoutEffect(() => {
+        const el = chartRef.current
+        if (!open || !el) return undefined
+        const apply = () => {
+          const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 2
+          setChartWidth(el.clientWidth)
+          if (atEnd) {
+            el.scrollLeft = el.scrollWidth
+            // Label tiers may change with the width; re-pin to the newest bar
+            // after that re-render instead of leaving the end clipped.
+            requestAnimationFrame(() => { if (el.isConnected) el.scrollLeft = el.scrollWidth })
+          }
+        }
+        apply()
+        if (typeof ResizeObserver !== 'undefined') {
+          const ro = new ResizeObserver(apply)
+          ro.observe(el)
+          return () => ro.disconnect()
+        }
+        window.addEventListener('resize', apply)
+        return () => window.removeEventListener('resize', apply)
+      }, [open, turns.length])
       // Keep the newest bars in view when the chart has to scroll (many turns).
       React.useEffect(() => {
         if (open && chartRef.current) chartRef.current.scrollLeft = chartRef.current.scrollWidth
@@ -227,9 +253,22 @@ window.__ModuleLoader__.load({
       const total = counts.reduce((a, b) => a + b, 0)
       const summary = fill(t('statsTurns'), turns.length) + ' · ' + fill(t('stepCount'), total)
       const currentTheme = THEMES.filter(th => th.id === theme)[0] || THEMES[0]
+      // Column geometry (must match .rib-chart gap / .rib-bar-col min-width).
+      const n = turns.length
+      const COL_GAP = 1
+      const MIN_COL = 10
+      const maxDigits = turns.reduce((m, turn) => Math.max(m, String(turn.turn).length), 1)
+      // 9px tabular font: digits ≈ 5.4px each; full label adds 「第」+「轮」 (≈19px),
+      // the number-only tier keeps a 2px cushion around the digits.
+      const fullNeed = 19.5 + 5.4 * maxDigits
+      const numNeed = Math.max(12, 2 + 5.4 * maxDigits)
+      const slot = chartWidth > 0 ? (chartWidth - (n - 1) * COL_GAP) / n : 0
+      const colW = Math.max(MIN_COL, slot)
+      const axisMode = chartWidth <= 0 ? 'none' : colW >= fullNeed ? 'full' : colW >= numNeed ? 'num' : 'none'
       const bars = turns.map((turn, i) => {
         const pct = Math.max(8, Math.round(counts[i] / max * 100))
         const newest = i === turns.length - 1
+        const axisText = axisMode === 'full' ? fill(t('turnAxis'), turn.turn) : axisMode === 'num' ? String(turn.turn) : ''
         return h('div', {
           className: 'rib-bar-col', key: 'bar-' + turn.turn,
           title: fill(t('turnLabel'), turn.turn) + ' · ' + fill(t('stepCount'), counts[i]),
@@ -240,17 +279,15 @@ window.__ModuleLoader__.load({
               className: 'rib-bar' + (newest ? ' rib-bar-new' : ''),
               style: { height: pct + '%' },
             })),
-          h('span', { className: 'rib-bar-label' }, fill(t('turnAxis'), turn.turn)),
+          axisText ? h('span', { className: 'rib-bar-label', 'data-axis': axisMode }, axisText) : null,
         )
       })
-      const panel = open && h('div', {
-        className: 'rib-overview-panel',
-        id: 'rib-overview-panel',
-        role: 'region',
-        'aria-label': t('overviewLabel'),
-      },
+      const details = open && h(React.Fragment, null,
         loadingOlder && h('div', { className: 'rib-live rib-overview-note' }, t('loadingEarlier')),
-        h('div', { className: 'rib-chart', ref: chartRef }, bars),
+        h('div', {
+          className: 'rib-chart', ref: chartRef, id: 'rib-overview-chart',
+          role: 'group', 'aria-label': t('overviewLabel'),
+        }, bars),
         themesOpen && h('div', { className: 'rib-themes', id: 'rib-theme-row', role: 'group', 'aria-label': t('themeLabel') },
           THEMES.map(th => h('button', {
             key: th.id,
@@ -284,7 +321,7 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'rib-overview-summary',
             'aria-expanded': open,
-            'aria-controls': 'rib-overview-panel',
+            'aria-controls': 'rib-overview-chart',
           }, summary),
           h('div', { className: 'rib-overview-actions' },
             h('button', {
@@ -307,7 +344,7 @@ window.__ModuleLoader__.load({
             }, h(PinIcon, { size: 12 })),
           ),
         ),
-        panel,
+        details,
       )
     }
 
@@ -759,29 +796,30 @@ window.__ModuleLoader__.load({
           '.rib-live{color:var(--dsw-alias-label-tertiary);font-style:italic;font-size:12px}',
           '.rib-btn{border:0;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;padding:3px 7px;border-radius:999px;font-size:12px;line-height:1.5;font-family:inherit}',
           '.rib-btn:hover{background:color-mix(in srgb,var(--rib-accent) 11%,transparent);color:var(--dsw-alias-label-primary)}',
-          // Overview: pill + theme/pin icon buttons in the bar; the full block
-          // (chart + optional theme picker) expands in flow on hover/focus/pin.
-          '.rib-overview{position:relative;flex:none}',
-          '.rib-overview-bar{display:flex;align-items:center;gap:4px;min-height:26px}',
-          '.rib-overview-summary{display:inline-flex;align-items:center;gap:6px;border:0;background:color-mix(in srgb,var(--rib-accent) 9%,transparent);color:var(--dsw-alias-label-tertiary);cursor:default;padding:2px 9px 2px 7px;border-radius:999px;font:inherit;font-size:12px;line-height:1.5;letter-spacing:.01em;font-variant-numeric:tabular-nums;white-space:nowrap;transition:background-color .15s ease,color .15s ease}',
+          // Overview: ONE rounded card holding the summary + theme/pin icons in
+          // its header row; the chart (and optional theme row) appears inside
+          // the same card in flow when hovered/focused/pinned or picker open.
+          '.rib-overview{position:relative;flex:none;display:flex;flex-direction:column;width:100%;min-width:0;border-radius:12px;overflow:hidden;background:color-mix(in srgb,var(--rib-accent) 8%,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)));border:1px solid color-mix(in srgb,var(--rib-accent) 26%,var(--dsw-alias-border-l2,rgba(127,127,127,.25)));box-shadow:0 1px 2px rgba(0,0,0,.04);transition:background-color .15s ease,box-shadow .15s ease}',
+          '.rib-overview-open{background:color-mix(in srgb,var(--rib-accent) 6%,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)));box-shadow:0 6px 18px rgba(0,0,0,.07),0 1px 2px rgba(0,0,0,.04)}',
+          '.rib-overview-bar{display:flex;align-items:center;gap:4px;min-height:28px;padding:2px 4px 2px 10px}',
+          '.rib-overview-summary{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:default;padding:2px 0;font:inherit;font-size:12px;line-height:1.5;letter-spacing:.01em;font-variant-numeric:tabular-nums;white-space:nowrap;min-width:0}',
           '.rib-overview-summary::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--rib-accent);opacity:.75;flex:none}',
-          '.rib-overview-open .rib-overview-summary{color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--rib-accent) 13%,transparent)}',
-          '.rib-overview-actions{display:inline-flex;align-items:center;gap:2px;margin-left:auto}',
+          '.rib-overview-open .rib-overview-summary{color:var(--dsw-alias-label-secondary)}',
+          '.rib-overview-actions{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex:none}',
           '.rib-ov-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:999px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;flex:none;transition:background-color .15s ease,color .15s ease}',
           '.rib-ov-btn:hover{background:color-mix(in srgb,var(--rib-accent) 12%,transparent);color:var(--dsw-alias-label-secondary)}',
           '.rib-ov-btn:focus-visible{outline:2px solid color-mix(in srgb,var(--rib-accent) 55%,transparent);outline-offset:1px}',
           '.rib-ov-btn-on{color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--rib-accent) 12%,transparent)}',
           '.rib-pin-on{color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--rib-accent) 14%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--rib-accent) 38%,transparent)}',
-          '.rib-overview-panel{margin-top:6px;width:100%;min-width:0;padding:8px 6px;border-radius:10px;background:color-mix(in srgb,var(--rib-accent) 6%,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)));border:1px solid color-mix(in srgb,var(--rib-accent) 28%,var(--dsw-alias-border-l2,rgba(127,127,127,.25)));box-shadow:0 6px 18px rgba(0,0,0,.07),0 1px 2px rgba(0,0,0,.04)}',
-          '.rib-overview-note{margin:0 0 5px;font-size:11px}',
-          '.rib-chart{display:flex;align-items:stretch;gap:1px;height:64px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}',
-          '.rib-bar-col{flex:1 0 27px;min-width:27px;display:flex;flex-direction:column;align-items:center;gap:1px}',
+          '.rib-overview-note{margin:0;padding:0 10px 4px;font-size:11px}',
+          '.rib-chart{display:flex;align-items:stretch;gap:1px;height:64px;margin:2px 6px 6px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}',
+          '.rib-bar-col{flex:1 1 0;min-width:10px;display:flex;flex-direction:column;align-items:center;gap:1px}',
           '.rib-bar-count{font-size:10px;line-height:1.25;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap}',
           '.rib-bar-track{flex:1 1 auto;width:100%;min-height:0;display:flex;align-items:flex-end}',
           '.rib-bar{width:100%;max-width:16px;margin:0 auto;border-radius:3px 3px 1px 1px;background:var(--rib-accent);opacity:.4}',
           '.rib-bar-new{opacity:.82}',
           '.rib-bar-label{font-size:9px;line-height:1.35;letter-spacing:-.01em;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap}',
-          '.rib-themes{display:flex;align-items:center;gap:3px;flex-wrap:wrap;margin-top:8px;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--rib-accent) 16%,transparent)}',
+          '.rib-themes{display:flex;align-items:center;gap:3px;flex-wrap:wrap;margin:0 6px;padding:6px 4px 8px;border-top:1px solid color-mix(in srgb,var(--rib-accent) 16%,transparent)}',
           '.rib-theme{display:inline-flex;align-items:center;gap:4px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:1.4;padding:2px 7px 2px 5px;border-radius:999px;cursor:pointer}',
           '.rib-theme:hover{background:color-mix(in srgb,var(--rib-accent) 10%,transparent)}',
           '.rib-theme-on{border-color:color-mix(in srgb,var(--rib-accent) 48%,transparent);background:color-mix(in srgb,var(--rib-accent) 10%,transparent);color:var(--dsw-alias-label-primary)}',
