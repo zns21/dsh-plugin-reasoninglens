@@ -10,8 +10,8 @@ window.__ModuleLoader__.load({
     const TARGET_LANGUAGE = 'zh'
 
     const en = {
-      title: 'Thinking',
-      guideTitle: 'Thinking',
+      title: 'ReasoningLens',
+      guideTitle: 'ReasoningLens',
       guide: 'Full thinking history, grouped by turn, collapsible, auto-translated.',
       viewOriginal: 'Original',
       viewTranslated: 'Translated',
@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
       live: 'Thinking…',
       failed: 'Translation unavailable — showing original.',
       turnLabel: 'Turn {n}',
-      stepLabelTurn: 'Turn {t}',
+      stepLabelTurn: 'Thinking {n}',
       turnAxis: 'T{n}',
       stepCount: '{n} thinking',
       loadingEarlier: 'Loading earlier history…',
@@ -31,6 +31,7 @@ window.__ModuleLoader__.load({
       statsTurns: '{n} turns',
       pinOverview: 'Pin',
       unpinOverview: 'Unpin',
+      resizeOverview: 'Resize overview',
       themeLabel: 'Theme',
       themePlain: 'Plain',
       themeMist: 'Mist',
@@ -40,8 +41,8 @@ window.__ModuleLoader__.load({
       themeLotus: 'Lotus',
     }
     const zh = {
-      title: '思考',
-      guideTitle: '思考',
+      title: 'ReasoningLens',
+      guideTitle: 'ReasoningLens',
       guide: '完整思考历史，按轮分组、可折叠、自动翻译。',
       viewOriginal: '查看原文',
       viewTranslated: '查看译文',
@@ -51,7 +52,7 @@ window.__ModuleLoader__.load({
       live: '思考中…',
       failed: '翻译暂不可用，显示原文。',
       turnLabel: '第 {n} 轮',
-      stepLabelTurn: '第 {t} 轮',
+      stepLabelTurn: '第 {n} 次思考',
       turnAxis: '第{n}轮',
       stepCount: '{n} 次思考',
       loadingEarlier: '加载更早历史…',
@@ -61,6 +62,7 @@ window.__ModuleLoader__.load({
       statsTurns: '{n} 轮',
       pinOverview: '固定',
       unpinOverview: '取消固定',
+      resizeOverview: '调整总览高度',
       themeLabel: '主题',
       themePlain: '素雅',
       themeMist: '雾蓝',
@@ -168,6 +170,12 @@ window.__ModuleLoader__.load({
       { id: 'lotus', label: 'themeLotus', swatch: '#d0a3b6' },
     ]
     const THEME_KEY = 'reasoninglens.theme'
+    const OV_HEIGHT_KEY = 'reasoninglens.overviewHeight'
+    const OV_HEIGHT_MIN = 112
+    const OV_HEIGHT_MAX = 380
+    const OV_HEIGHT_DEFAULT = 132
+    // With the theme picker open the card needs room for two extra rows.
+    const OV_HEIGHT_THEMES = 184
 
     function loadTheme() {
       try {
@@ -179,6 +187,24 @@ window.__ModuleLoader__.load({
 
     function saveTheme(id) {
       try { window.localStorage.setItem(THEME_KEY, id) } catch (_e) { /* ignore */ }
+    }
+
+    function clampOverviewHeight(value) {
+      const n = Number(value)
+      if (!Number.isFinite(n)) return OV_HEIGHT_DEFAULT
+      return Math.max(OV_HEIGHT_MIN, Math.min(OV_HEIGHT_MAX, Math.round(n)))
+    }
+
+    function loadOverviewHeight() {
+      try {
+        const raw = window.localStorage.getItem(OV_HEIGHT_KEY)
+        if (raw !== null) return clampOverviewHeight(raw)
+      } catch (_e) { /* storage unavailable: use the default */ }
+      return OV_HEIGHT_DEFAULT
+    }
+
+    function saveOverviewHeight(value) {
+      try { window.localStorage.setItem(OV_HEIGHT_KEY, String(clampOverviewHeight(value))) } catch (_e) { /* ignore */ }
     }
 
     function PinIcon({ size = 11 }) {
@@ -211,22 +237,26 @@ window.__ModuleLoader__.load({
     // (and the theme row when the palette button is open), pushing the body
     // instead of covering its turn header. The chart columns flex with the
     // sidebar width; the axis labels degrade full → number → hidden by width.
-    function Overview({ turns, t, theme, onTheme, pinned, onPin, loadingOlder }) {
+    function Overview({ turns, t, theme, onTheme, pinned, onPin, loadingOlder, height, onResize }) {
       const h = React.createElement
       const [hovered, setHovered] = React.useState(false)
       const [focused, setFocused] = React.useState(false)
       const [themesOpen, setThemesOpen] = React.useState(false)
-      const [chartWidth, setChartWidth] = React.useState(0)
+      const [chartBox, setChartBox] = React.useState({ w: 0, h: 0 })
       const chartRef = React.useRef(null)
+      const dragRef = React.useRef(null)
       const open = pinned || hovered || focused || themesOpen
+      const openHeight = themesOpen ? Math.max(height, OV_HEIGHT_THEMES) : height
       // Measure the chart viewport so columns flex with the window width and
-      // the axis labels can pick their tier from the real available width.
+      // bars scale to the real available height (card height is user-adjustable).
       React.useLayoutEffect(() => {
         const el = chartRef.current
         if (!open || !el) return undefined
         const apply = () => {
           const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 2
-          setChartWidth(el.clientWidth)
+          const w = el.clientWidth
+          const hgt = el.clientHeight
+          setChartBox(prev => (prev.w === w && prev.h === hgt) ? prev : { w, h: hgt })
           if (atEnd) {
             el.scrollLeft = el.scrollWidth
             // Label tiers may change with the width; re-pin to the newest bar
@@ -257,6 +287,8 @@ window.__ModuleLoader__.load({
       const n = turns.length
       const COL_GAP = 1
       const MIN_COL = 10
+      const chartWidth = chartBox.w
+      const chartHeight = chartBox.h
       const maxDigits = turns.reduce((m, turn) => Math.max(m, String(turn.turn).length), 1)
       // 9px tabular font: digits ≈ 5.4px each; full label adds 「第」+「轮」 (≈19px),
       // the number-only tier keeps a 2px cushion around the digits.
@@ -265,23 +297,60 @@ window.__ModuleLoader__.load({
       const slot = chartWidth > 0 ? (chartWidth - (n - 1) * COL_GAP) / n : 0
       const colW = Math.max(MIN_COL, slot)
       const axisMode = chartWidth <= 0 ? 'none' : colW >= fullNeed ? 'full' : colW >= numNeed ? 'num' : 'none'
+      // Top count labels: 10px digits ≈ 6px each; hidden when the column or the
+      // chart height cannot hold them.
+      const maxCountDigits = counts.reduce((m, c) => Math.max(m, String(c).length), 1)
+      const countNeed = 2 + 6.2 * maxCountDigits
+      const showCounts = chartWidth > 0 && chartHeight >= 30 && colW >= countNeed
+      const COUNT_LINE = 13
+      const AXIS_LINE = axisMode === 'none' ? 0 : 13
+      const maxBar = Math.max(4, chartHeight - (showCounts ? COUNT_LINE : 0) - AXIS_LINE - 2)
       const bars = turns.map((turn, i) => {
-        const pct = Math.max(8, Math.round(counts[i] / max * 100))
+        const barPx = Math.max(3, Math.round((counts[i] / max) * maxBar))
         const newest = i === turns.length - 1
         const axisText = axisMode === 'full' ? fill(t('turnAxis'), turn.turn) : axisMode === 'num' ? String(turn.turn) : ''
         return h('div', {
           className: 'rib-bar-col', key: 'bar-' + turn.turn,
           title: fill(t('turnLabel'), turn.turn) + ' · ' + fill(t('stepCount'), counts[i]),
         },
-          h('span', { className: 'rib-bar-count' }, counts[i]),
-          h('div', { className: 'rib-bar-track' },
+          h('div', { className: 'rib-bar-area' },
+            showCounts ? h('span', { className: 'rib-bar-count', style: { height: COUNT_LINE + 'px' } }, counts[i]) : null,
             h('div', {
               className: 'rib-bar' + (newest ? ' rib-bar-new' : ''),
-              style: { height: pct + '%' },
+              style: { height: barPx + 'px' },
             })),
-          axisText ? h('span', { className: 'rib-bar-label', 'data-axis': axisMode }, axisText) : null,
+          axisText ? h('span', { className: 'rib-bar-label', 'data-axis': axisMode, style: { height: AXIS_LINE ? AXIS_LINE + 'px' : undefined } }, axisText) : null,
         )
       })
+      const endDrag = (e) => {
+        const d = dragRef.current
+        if (!d) return
+        dragRef.current = null
+        try { if (e && e.currentTarget && e.currentTarget.releasePointerCapture) e.currentTarget.releasePointerCapture(e.pointerId) } catch (_e) { /* ignore */ }
+      }
+      const onHandlePointerDown = (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        dragRef.current = { y: e.clientY, h: openHeight }
+        try { if (e.currentTarget.setPointerCapture) e.currentTarget.setPointerCapture(e.pointerId) } catch (_e) { /* ignore */ }
+      }
+      const onHandlePointerMove = (e) => {
+        const d = dragRef.current
+        if (!d) return
+        const next = clampOverviewHeight(d.h + (e.clientY - d.y))
+        onResize(next)
+      }
+      const onHandleKeyDown = (e) => {
+        let next = null
+        if (e.key === 'ArrowUp') next = openHeight - 10
+        else if (e.key === 'ArrowDown') next = openHeight + 10
+        else if (e.key === 'Home') next = OV_HEIGHT_MIN
+        else if (e.key === 'End') next = OV_HEIGHT_MAX
+        if (next === null) return
+        e.preventDefault()
+        e.stopPropagation()
+        onResize(next)
+      }
       const details = open && h(React.Fragment, null,
         loadingOlder && h('div', { className: 'rib-live rib-overview-note' }, t('loadingEarlier')),
         h('div', {
@@ -302,8 +371,26 @@ window.__ModuleLoader__.load({
           )),
         ),
       )
+      const handle = open && h('div', {
+        className: 'rib-resize',
+        role: 'separator',
+        'aria-orientation': 'horizontal',
+        'aria-label': t('resizeOverview'),
+        'aria-valuemin': OV_HEIGHT_MIN,
+        'aria-valuemax': OV_HEIGHT_MAX,
+        'aria-valuenow': Math.round(openHeight),
+        tabIndex: 0,
+        title: t('resizeOverview'),
+        onPointerDown: onHandlePointerDown,
+        onPointerMove: onHandlePointerMove,
+        onPointerUp: endDrag,
+        onPointerCancel: endDrag,
+        onKeyDown: onHandleKeyDown,
+        onClick: (e) => e.stopPropagation(),
+      }, h('span', { className: 'rib-resize-grip' }))
       return h('div', {
         className: 'rib-overview' + (open ? ' rib-overview-open' : '') + (pinned ? ' rib-overview-pinned' : ''),
+        style: open ? { height: Math.round(openHeight) + 'px' } : undefined,
         onMouseEnter: () => setHovered(true),
         onMouseLeave: () => { setHovered(false); setThemesOpen(false) },
         onFocus: (e) => {
@@ -344,7 +431,8 @@ window.__ModuleLoader__.load({
             }, h(PinIcon, { size: 12 })),
           ),
         ),
-        details,
+        open && h('div', { className: 'rib-overview-body' }, details),
+        handle,
       )
     }
 
@@ -485,13 +573,9 @@ window.__ModuleLoader__.load({
       return String(template).replace('{n}', String(n))
     }
 
-    function fillTurn(template, turnNo, n) {
-      return String(template).replace('{t}', String(turnNo)).replace('{n}', String(n))
-    }
-
     // Level 2: one thinking step. Owns its own translator (per-step translation
     // and per-step original/translated toggle) and its own collapse state.
-    function Step({ step, turnNo, expanded, onToggle, getTranslator, t }) {
+    function Step({ step, expanded, onToggle, getTranslator, t }) {
       const h = React.createElement
       const translator = React.useMemo(() => getTranslator(step.key), [step.key])
       const trans = useStoreSafe(translator && translator.translation)
@@ -509,7 +593,7 @@ window.__ModuleLoader__.load({
             className: 'rib-twisty',
             onClick: onToggle,
             'aria-expanded': expanded,
-          }, (expanded ? '▾ ' : '▸ ') + fillTurn(t('stepLabelTurn'), turnNo, step.step)),
+          }, (expanded ? '▾ ' : '▸ ') + fill(t('stepLabelTurn'), step.step)),
           step.running && h('span', { className: 'rib-live' }, t('live')),
           expanded && h('button', {
             className: 'rib-btn',
@@ -553,6 +637,7 @@ window.__ModuleLoader__.load({
       const [followBottom, setFollowBottom] = React.useState(true)
       const [pinned, setPinned] = React.useState(false)
       const [theme, setTheme] = React.useState(loadTheme)
+      const [overviewHeight, setOverviewHeight] = React.useState(loadOverviewHeight)
       const bodyRef = React.useRef(null)
       const draggingRef = React.useRef(false)
 
@@ -565,6 +650,11 @@ window.__ModuleLoader__.load({
       }, [sessionId])
 
       const chooseTheme = (id) => { setTheme(id); saveTheme(id) }
+      const resizeOverview = (value) => {
+        const next = clampOverviewHeight(value)
+        setOverviewHeight(next)
+        saveOverviewHeight(next)
+      }
 
       // Progressive auto-load of earlier history until the whole session is in
       // the Chat window. `session.loadOlder()` (no deferConsumption) fetches one
@@ -632,7 +722,6 @@ window.__ModuleLoader__.load({
           te && turn.steps.map(step => h(Step, {
             key: step.key,
             step,
-            turnNo: turn.turn,
             expanded: stepExpanded(step.key),
             onToggle: () => toggleStep(step.key),
             getTranslator,
@@ -659,6 +748,8 @@ window.__ModuleLoader__.load({
           onTheme: chooseTheme,
           onPin: () => setPinned(p => !p),
           loadingOlder: !!(sessionSnap && sessionSnap.loadingOlder),
+          height: overviewHeight,
+          onResize: resizeOverview,
         }),
         h('div', {
           className: 'rib-body',
@@ -695,6 +786,13 @@ window.__ModuleLoader__.load({
     function PanelEntry(props) {
       const h = React.createElement
       return h(PanelBoundary, null, h(Panel, props))
+    }
+
+    // Chip title: the sidebar-right chip falls back to the title captured when
+    // the tab was opened, so older tabs keep showing their stored name. A live
+    // title entry keyed like the body makes the chip always read ReasoningLens.
+    function TitleEntry() {
+      return 'ReasoningLens'
     }
 
     function apply(ctx) {
@@ -775,6 +873,11 @@ window.__ModuleLoader__.load({
           }
         },
       }, PanelEntry))
+
+      ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+        name: 'sidebar.right.pane.tab.title',
+        key: ID,
+      }, TitleEntry)), 'reasoninglens: sidebar tab title')
     }
 
     const inject = ['remote', 'slots', 'locale', 'sidebarRightTabs', 'sidebarRight', 'sessions']
@@ -812,14 +915,19 @@ window.__ModuleLoader__.load({
           '.rib-ov-btn-on{color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--rib-accent) 12%,transparent)}',
           '.rib-pin-on{color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--rib-accent) 14%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--rib-accent) 38%,transparent)}',
           '.rib-overview-note{margin:0;padding:0 10px 4px;font-size:11px}',
-          '.rib-chart{display:flex;align-items:stretch;gap:1px;height:64px;margin:2px 6px 6px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}',
-          '.rib-bar-col{flex:1 1 0;min-width:10px;display:flex;flex-direction:column;align-items:center;gap:1px}',
-          '.rib-bar-count{font-size:10px;line-height:1.25;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap}',
-          '.rib-bar-track{flex:1 1 auto;width:100%;min-height:0;display:flex;align-items:flex-end}',
-          '.rib-bar{width:100%;max-width:16px;margin:0 auto;border-radius:3px 3px 1px 1px;background:var(--rib-accent);opacity:.4}',
+          '.rib-overview-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding-bottom:10px;overflow:hidden}',
+          '.rib-chart{flex:1 1 auto;min-height:0;display:flex;align-items:stretch;gap:1px;margin:0 6px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}',
+          '.rib-bar-col{flex:1 1 0;min-width:10px;display:flex;flex-direction:column;align-items:center;gap:1px;min-height:0}',
+          '.rib-bar-area{flex:1 1 auto;min-height:0;width:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center}',
+          '.rib-bar-count{font-size:10px;line-height:1.25;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}',
+          '.rib-bar{width:100%;max-width:16px;border-radius:3px 3px 1px 1px;background:var(--rib-accent);opacity:.4;flex:none}',
           '.rib-bar-new{opacity:.82}',
-          '.rib-bar-label{font-size:9px;line-height:1.35;letter-spacing:-.01em;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap}',
-          '.rib-themes{display:flex;align-items:center;gap:3px;flex-wrap:wrap;margin:0 6px;padding:6px 4px 8px;border-top:1px solid color-mix(in srgb,var(--rib-accent) 16%,transparent)}',
+          '.rib-bar-label{font-size:9px;line-height:1.35;letter-spacing:-.01em;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}',
+          '.rib-themes{display:flex;align-items:center;gap:3px;flex-wrap:wrap;margin:0 6px;padding:6px 4px 0;border-top:1px solid color-mix(in srgb,var(--rib-accent) 16%,transparent);flex:none}',
+          '.rib-resize{position:absolute;left:0;right:0;bottom:0;height:10px;display:flex;align-items:flex-end;justify-content:center;cursor:ns-resize;touch-action:none;z-index:3}',
+          '.rib-resize-grip{display:block;width:34px;height:4px;margin-bottom:3px;border-radius:999px;background:color-mix(in srgb,var(--rib-accent) 34%,transparent);transition:background-color .15s ease,width .15s ease}',
+          '.rib-resize:hover .rib-resize-grip,.rib-resize:focus-visible .rib-resize-grip{background:color-mix(in srgb,var(--rib-accent) 62%,transparent);width:46px}',
+          '.rib-resize:focus-visible{outline:2px solid color-mix(in srgb,var(--rib-accent) 55%,transparent);outline-offset:-2px;border-radius:0 0 12px 12px}',
           '.rib-theme{display:inline-flex;align-items:center;gap:4px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:1.4;padding:2px 7px 2px 5px;border-radius:999px;cursor:pointer}',
           '.rib-theme:hover{background:color-mix(in srgb,var(--rib-accent) 10%,transparent)}',
           '.rib-theme-on{border-color:color-mix(in srgb,var(--rib-accent) 48%,transparent);background:color-mix(in srgb,var(--rib-accent) 10%,transparent);color:var(--dsw-alias-label-primary)}',
@@ -841,7 +949,7 @@ window.__ModuleLoader__.load({
           '.rib-step-head .rib-twisty{color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}',
           '.rib-step-head .rib-twisty:hover{color:var(--dsw-alias-label-primary)}',
           '.rib-step-body{margin:0;padding:2px 12px 10px 16px}',
-          '.rib-text{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;line-height:1.75;letter-spacing:.012em;font-family:var(--dsw-font-family,inherit);color:var(--dsw-alias-label-primary);text-align:start}',
+          '.rib-text{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;line-height:1.75;letter-spacing:.012em;font-family:var(--dsw-font-family,inherit);color:var(--dsw-alias-label-primary);text-align:justify;text-justify:inter-ideograph;-webkit-text-align-last:left;text-align-last:left}',
           '.rib-para{margin:0 0 .72em}',
           '.rib-para:last-child{margin-bottom:0}',
           '.rib-empty{color:var(--dsw-alias-label-tertiary);text-align:center;margin-top:24px}',
