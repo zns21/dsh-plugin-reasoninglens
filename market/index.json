@@ -17,6 +17,8 @@
       },
       "icon": "icons/reasoninglens.svg",
       "author": "Ningsheng Zhu",
+      "homepage": "https://github.com/zns21/dsh-plugin-reasoninglens#readme",
+      "repository": { "url": "https://github.com/zns21/dsh-plugin-reasoninglens" },
       "versions": [
         {
           "version": "0.1.0",
