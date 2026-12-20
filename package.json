@@ -1,7 +1,6 @@
 {
-  "name": "@local/reasoninglens",
-  "version": "1.0.0",
-  "private": true,
+  "name": "dsh-plugin-reasoninglens",
+  "version": "0.1.0",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -20,6 +19,9 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "engines": {
+      "dsh": "^0.3.0-rc.4"
     },
     "client": {
       "platform": "web",

@@ -1,17 +1,17 @@
 window.__ModuleLoader__.load({
-  id: '@local/reasoninglens',
+  id: 'dsh-plugin-reasoninglens',
   factory: require => {
     const React = require('react')
     const { createSnapshotStore } = require('@deepseek-ai/dsh-client-store')
 
     const NS = 'reasoninglens'
-    const ID = '@local/reasoninglens'
+    const ID = 'dsh-plugin-reasoninglens'
     const KIND = 'reasoning'
     const TARGET_LANGUAGE = 'zh'
 
     const en = {
-      title: 'ReasoningLens',
-      guideTitle: 'ReasoningLens',
+      title: 'Reasoning Lens',
+      guideTitle: 'Reasoning Lens',
       guide: 'Full thinking history, grouped by turn, collapsible, auto-translated.',
       viewOriginal: 'Original',
       viewTranslated: 'Translated',
@@ -22,6 +22,7 @@ window.__ModuleLoader__.load({
       failed: 'Translation unavailable — showing original.',
       turnLabel: 'Turn {n}',
       stepLabelTurn: 'Thinking {n}',
+      toolPlaceholder: 'Calling tools…',
       turnAxis: 'T{n}',
       stepCount: '{n} thinking',
       loadingEarlier: 'Loading earlier history…',
@@ -40,6 +41,7 @@ window.__ModuleLoader__.load({
       themeApricot: 'Apricot',
       themeLotus: 'Lotus',
       fontLabel: 'Font',
+      markdownLabel: 'Markdown rendering',
       fontFamilyLabel: 'Family',
       fontDefault: 'Default',
       fontSans: 'Sans',
@@ -54,8 +56,8 @@ window.__ModuleLoader__.load({
       lineLoose: 'Loose',
     }
     const zh = {
-      title: 'ReasoningLens',
-      guideTitle: 'ReasoningLens',
+      title: '思考流',
+      guideTitle: '思考流',
       guide: '完整思考历史，按轮分组、可折叠、自动翻译。',
       viewOriginal: '查看原文',
       viewTranslated: '查看译文',
@@ -66,6 +68,7 @@ window.__ModuleLoader__.load({
       failed: '翻译暂不可用，显示原文。',
       turnLabel: '第 {n} 轮',
       stepLabelTurn: '第 {n} 次思考',
+      toolPlaceholder: '工具调用中…',
       turnAxis: '第{n}轮',
       stepCount: '{n} 次思考',
       loadingEarlier: '加载更早历史…',
@@ -84,6 +87,7 @@ window.__ModuleLoader__.load({
       themeApricot: '暖杏',
       themeLotus: '藕粉',
       fontLabel: '字体',
+      markdownLabel: 'Markdown 渲染',
       fontFamilyLabel: '字体',
       fontDefault: '跟随默认',
       fontSans: '无衬线',
@@ -122,67 +126,207 @@ window.__ModuleLoader__.load({
     }
 
     function hasReasoning(blocks) {
-      for (const b of blocks || []) { if (b && b.kind === 'reasoning') return true }
+      // Match reasoningOfBlocks: an empty reasoning block is not a thinking step.
+      for (const b of blocks || []) {
+        if (b && b.kind === 'reasoning' && typeof b.text === 'string' && b.text) return true
+      }
       return false
     }
 
     // Full reasoning history from the CHAT view snapshot (ChatSnapshot of
     // dsh-client-ui-chat), grouped into two levels:
     //   level 1 = one Turn (AssistantChatData.turn)
-    //   level 2 = one thinking step inside the turn (AssistantChatData.step)
+    //   level 2 = one step inside the turn (AssistantChatData.step): either a
+    //            thinking step (reasoning text) or a tool-call placeholder.
     // Reasoning blocks live in chat rows (ChatNodeStore.values(), kind
     // 'assistant-step' carrying AssistantChatData with status turn step blocks):
     // both streaming and settled steps carry them there. The legacy message
     // slice drops reasoning as turn-process content and is only a fallback.
+
+    // Full history from the CHAT view snapshot, as two aligned products:
+    //   turns  — thinking turns only (steps with reasoning text), used by the
+    //            overview chart and the "第 N 轮" numbering; tool-call steps
+    //            never consume a turn number.
+    //   blocks — every turn (including tool-only ones), each carrying `rows`:
+    //            thinking steps and tool-call placeholders interleaved by real
+    //            step order, so a "工具调用中…" row sits right after the
+    //            thinking step it follows inside the same turn card. Consecutive
+    //            tool-call steps (no thinking step between) share one row.
+    //            Only IN-PROGRESS tool calls (DSH isRunningTool) produce a
+    //            row; settled tool steps are hidden.
+    //
+    // A "tool-call-only" step exists twice in ChatSnapshot: a hidden
+    // assistant-step row (blocks = [tool-call]) and a visible tool-call row
+    // (data.root). We merge both into one tool step keyed by (turn, step).
     function collectTurns(chat) {
-      if (!chat) return []
+      const empty = { turns: [], blocks: [] }
+      if (!chat) return empty
       const rows = (chat.nodes && typeof chat.nodes.values === 'function')
         ? chat.nodes.values() : []
-      const map = new Map()
-      const add = (turnNo, stepNo, seq, text, running, time) => {
-        if (!text) return
-        const t = typeof turnNo === 'number' ? turnNo : 0
-        const s = typeof stepNo === 'number' ? stepNo : 0
-        let turn = map.get(t)
-        if (!turn) { turn = new Map(); map.set(t, turn) }
-        const key = t + ':' + s
-        const existing = turn.get(key)
-        if (existing) {
-          if (seq > existing.anchorSeq) {
-            existing.anchorSeq = seq
-            existing.text = text
-            existing.running = running
-            existing.time = time
+      const byTurn = new Map()
+      const asNumber = (value, fallback) => {
+        const n = Number(value)
+        return Number.isFinite(n) ? n : fallback
+      }
+      // turn/step live on data for assistant-step but may be absent on a
+      // settled tool-call node (ToolResultNode); the node's `location` is the
+      // reliable fallback for both kinds (common.ts:37-41).
+      function coordOf(n, d) {
+        const turn = Number(d.turn) !== undefined && Number.isFinite(Number(d.turn))
+          ? Number(d.turn)
+          : (n.location && n.location.turn ? Number(n.location.turn.turn) : undefined)
+        const step = Number(d.step) !== undefined && Number.isFinite(Number(d.step))
+          ? Number(d.step)
+          : (n.location && n.location.step ? Number(n.location.step.step) : undefined)
+        return { turn, step }
+      }
+      const put = (turnNo, stepNo, step) => {
+        if (turnNo === undefined || turnNo === null) return
+        const t = asNumber(turnNo, 0)
+        const s = asNumber(stepNo, 0)
+        step.key = t + ':' + s
+        let tm = byTurn.get(t)
+        if (!tm) { tm = new Map(); byTurn.set(t, tm) }
+        const existing = tm.get(s)
+        if (!existing) { tm.set(s, step); return }
+        if (existing.kind === 'reasoning' && step.kind === 'reasoning') {
+          // Retry / hidden+visible copies of one step: keep the longest text,
+          // but never let a shorter partial override an already-settled step.
+          if (step.seq > existing.seq
+            || (step.seq === existing.seq && step.text.length > existing.text.length)) {
+            existing.seq = step.seq
+            existing.text = step.text
+            existing.running = step.running
+            existing.time = step.time
+            if (step.startTime) existing.startTime = step.startTime
+            if (step.endTime) existing.endTime = step.endTime
           }
-        } else {
-          turn.set(key, { key, step: s, anchorSeq: seq, text, running, time })
+        } else if (existing.kind === 'tool' && step.kind === 'tool') {
+          // Same (turn, step) seen on both the hidden assistant-step row and
+          // the visible tool-call node: union the tool blocks, dedup by callId.
+          const seen = new Set(existing.blocks.map(b => b.callId))
+          for (const b of step.blocks) {
+            if (!b.callId || !seen.has(b.callId)) {
+              existing.blocks.push(b)
+              if (b.callId) seen.add(b.callId)
+            }
+          }
+          // Any still-running call keeps the merged step in progress; it only
+          // clears once every root is settled (running===false).
+          if (step.running) existing.running = true
+          else if (existing.running === undefined) existing.running = false
+        } else if (existing.kind === 'tool' && step.kind === 'reasoning') {
+          // A step can carry BOTH reasoning and a tool call. Whichever node
+          // arrives first, thinking text must win — never lose it. Replace the
+          // tool placeholder with the reasoning step.
+          tm.set(s, step)
         }
+        // existing reasoning + incoming tool: keep reasoning (thinking wins).
       }
       for (const n of rows) {
-        if (!n || n.kind !== 'assistant-step') continue
+        if (!n) continue
         const d = n.data || {}
-        add(d.turn, d.step, typeof n.anchorSeq === 'number' ? n.anchorSeq : 0,
-          reasoningOfBlocks(d.blocks), d.status === 'running', d.time)
-      }
-      if (map.size === 0 && chat.legacy) {
-        const nodes = chat.legacy.nodes || []
-        for (const n of nodes) {
-          if (!n || n.kind !== 'assistant') continue
-          add(n.turn, n.step, typeof n.seq === 'number' ? n.seq : 0,
-            reasoningOfBlocks(n.blocks), false, n.time)
+        const seq = typeof n.anchorSeq === 'number' ? n.anchorSeq : 0
+        if (n.kind === 'assistant-step') {
+          const { turn, step } = coordOf(n, d)
+          const text = reasoningOfBlocks(d.blocks)
+        if (text) {
+            const running = d.status === 'running'
+            const timing = d.finalNode && d.finalNode.timing
+            put(turn, step, { kind: 'reasoning', step: asNumber(step, 0), seq,
+              text, running, time: d.time,
+              startTime: (timing && timing.stepStartTime) || d.time,
+              endTime: running ? null : ((timing && timing.completedTime) || d.time) })
+          } else {
+            const tblocks = (d.blocks || []).filter(b => b && b.kind === 'tool-call')
+            if (tblocks.length) {
+              put(turn, step, { kind: 'tool', step: asNumber(step, 0), seq, blocks: tblocks, time: d.time })
+            }
+          }
+        } else if (n.kind === 'tool-call') {
+          const root = d.root
+          if (!root) continue
+          const call = root.call || root
+          const b = {
+            kind: 'tool-call',
+            callId: root.callId || call.callId || '',
+            name: root.name || call.name || '',
+            argsRaw: root.argsRaw || call.argsRaw || '',
+          }
+          if (b.name || b.argsRaw) {
+            const { turn, step } = coordOf(n, d)
+            put(turn, step,
+              { kind: 'tool', step: asNumber(step, 0), seq, blocks: [b], time: root.time,
+                // DSH isRunningTool: a running root (Started/PreparingToolCall)
+                // has no `kind`; a settled one is ToolResultNode (kind:'tool-result').
+                running: !('kind' in root) })
+          }
         }
+      }
+      // Legacy assistant rows can carry reasoning that the chat-window step
+      // nodes drop (e.g. turn-process content). Merge them as before.
+      if (chat.legacy) {
+        const legacyTurn = (n) => Number(n.turn) !== undefined && Number.isFinite(Number(n.turn))
+          ? Number(n.turn) : (n.location && n.location.turn ? Number(n.location.turn.turn) : undefined)
+        for (const n of chat.legacy.nodes || []) {
+          if (!n || n.kind !== 'assistant') continue
+          const text = reasoningOfBlocks(n.blocks)
+          if (text) {
+            put(legacyTurn(n), n.step,
+              { kind: 'reasoning', step: asNumber(n.step, 0), seq: typeof n.seq === 'number' ? n.seq : 0,
+                text, running: false, time: n.time,
+                startTime: (n.timing && n.timing.stepStartTime) || n.time,
+                endTime: (n.timing && n.timing.completedTime) || n.time })
+          }
+        }
+        // Sentinel seq: never let a shorter streaming partial override a
+        // settled step already collected from nodes.values().
         const partial = chat.legacy.partial
         if (partial && hasReasoning(partial.blocks)) {
-          add(partial.turn, partial.step, 1e9, reasoningOfBlocks(partial.blocks), true, partial.time)
+          put(legacyTurn(partial), partial.step,
+            { kind: 'reasoning', step: asNumber(partial.step, 0), seq: -1,
+              text: reasoningOfBlocks(partial.blocks), running: true, time: partial.time,
+              startTime: partial.time, endTime: null })
         }
       }
-      const turns = []
-      for (const [turnNo, stepsMap] of map) {
-        const steps = [...stepsMap.values()].sort((a, b) => a.step - b.step || a.anchorSeq - b.anchorSeq)
-        turns.push({ turn: turnNo, steps })
-      }
-      turns.sort((a, b) => a.turn - b.turn)
-      return turns
+      const infos = [...byTurn.entries()].sort((a, b) => a[0] - b[0]).map(([turnNo, stepMap]) => {
+        const steps = [...stepMap.values()].sort((a, b) => a.step - b.step || a.seq - b.seq)
+        const reasoning = steps.filter(s => s.kind === 'reasoning')
+        // Build one ordered row list for this turn: thinking steps and merged
+        // tool-call placeholders in real step order. Only a thinking step
+        // breaks a run of tool calls (tool steps need not be step-adjacent).
+        const rows = []
+        let pending = null
+        const flush = () => {
+          if (pending) {
+            rows.push({ kind: 'tool', key: 'tool-' + pending.key, anchor: pending.anchor, tools: pending.tools })
+            pending = null
+          }
+        }
+        for (const s of steps) {
+          if (s.kind === 'reasoning') {
+            flush()
+            rows.push({ kind: 'thinking', step: s })
+          } else if (s.running) {
+            // Only in-progress tool calls get a "工具调用中…" row; settled
+            // tool steps are hidden.
+            // Consecutive tool calls (no thinking step in between) share one
+            // placeholder row; `anchor` is the first tool step's number.
+            if (pending) pending.tools.push(s)
+            else pending = { key: turnNo + ':t' + s.step, anchor: s.step, tools: [s] }
+          }
+        }
+        flush()
+        return { turn: turnNo, steps: reasoning, rows }
+      })
+      // Only thinking turns (those with reasoning text) count as "轮" in the
+      // overview and use the "第 N 轮" numbering. Tool-only turns still render
+      // as cards (with a tool row) but do not consume a turn number.
+      const turns = infos.filter(i => i.steps.length).map(i => ({ turn: i.turn, steps: i.steps }))
+      // Every turn becomes a render block; tool-only ones still show their
+      // placeholder row inside the card (using the real DSH turn number).
+      const blocks = infos.map(i => ({ turn: i.turn, steps: i.steps, rows: i.rows }))
+      return { turns, blocks }
     }
 
     // Pastel colour themes: each entry names a CSS variable set declared in the
@@ -208,7 +352,10 @@ window.__ModuleLoader__.load({
 
     // Body reading presets (reasoning text only). Every font stack is made of
     // system fonts installed on the machine; no font file is bundled, served
-    // or cached by the plugin. 'default' keeps DSH's own font family and size.
+    // or cached by the plugin. 'sans' is the default: on Windows, Songti/KaiTi
+    // embed bitmap strikes that render hazy in Chromium even with subpixel AA,
+    // while a sans-serif stack stays sharp at any size. 'default' keeps DSH's
+    // own font family and size if the user prefers it.
     const FONTS = [
       { id: 'default', label: 'fontDefault', stack: '' },
       { id: 'sans', label: 'fontSans', stack: '"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif' },
@@ -228,7 +375,15 @@ window.__ModuleLoader__.load({
       size: 'reasoninglens.fontSize',
       leading: 'reasoninglens.lineHeight',
     }
-    const FONT_DEFAULT = { family: 'default', size: 0, leading: 'normal' }
+    const FONT_DEFAULT = { family: 'sans', size: 0, leading: 'normal' }
+    // Markdown rendering of thinking text. Default on; stored globally.
+    const MD_KEY = 'reasoninglens.markdown'
+    function loadMarkdown() {
+      try { return window.localStorage.getItem(MD_KEY) !== '0' } catch (_e) { return true }
+    }
+    function saveMarkdown(on) {
+      try { window.localStorage.setItem(MD_KEY, on ? '1' : '0') } catch (_e) { /* ignore */ }
+    }
 
     function loadTheme() {
       try {
@@ -317,6 +472,18 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function MarkdownIcon({ size = 13 }) {
+      const h = React.createElement
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round',
+        strokeLinejoin: 'round', 'aria-hidden': true,
+      },
+        h('path', { d: 'M3 5.5h3v6H3z' }),
+        h('path', { d: 'M9.5 5.5L12 8l-2.5 2.5' }),
+      )
+    }
+
     // Overview: one rounded card that holds the summary ("N turns · M thinking")
     // and the two icon buttons (theme, pin). Collapsed by default it shows only
     // that header row (no chart at all); hover, keyboard focus, an open theme
@@ -324,16 +491,24 @@ window.__ModuleLoader__.load({
     // (and the theme row when the palette button is open), pushing the body
     // instead of covering its turn header. The chart columns flex with the
     // sidebar width; the axis labels degrade full → number → hidden by width.
-    function Overview({ turns, t, theme, onTheme, pinned, onPin, loadingOlder, height, onResize, fontPrefs, onFontPrefs }) {
+    function Overview({ turns, t, theme, onTheme, pinned, onPin, loadingOlder, height, onResize, fontPrefs, onFontPrefs, markdown, onMarkdown }) {
       const h = React.createElement
+      const HANDLE_HIT = 10
       const [hovered, setHovered] = React.useState(false)
       const [focused, setFocused] = React.useState(false)
       const [themesOpen, setThemesOpen] = React.useState(false)
       const [fontOpen, setFontOpen] = React.useState(false)
+      const [handleHover, setHandleHover] = React.useState(false)
+      const [handleFocus, setHandleFocus] = React.useState(false)
       const [chartBox, setChartBox] = React.useState({ w: 0, h: 0 })
       const chartRef = React.useRef(null)
       const dragRef = React.useRef(null)
+      // The resize handle is a sibling of the card, so moving the pointer onto
+      // it fires the card's onMouseLeave. Keep the card open while the handle
+      // is hovered/focused/dragged, otherwise an unpinned overview collapses
+      // the moment the pointer reaches the handle (pinned stays open anyway).
       const open = pinned || hovered || focused || themesOpen || fontOpen
+        || handleHover || handleFocus || !!dragRef.current
       const openHeight = themesOpen ? Math.max(height, OV_HEIGHT_THEMES) : fontOpen ? Math.max(height, OV_HEIGHT_FONT) : height
       const currentFont = FONTS.filter(f => f.id === fontPrefs.family)[0] || FONTS[0]
       // Measure the chart viewport so columns flex with the window width and
@@ -375,7 +550,12 @@ window.__ModuleLoader__.load({
       // Column geometry (must match .rib-chart gap / .rib-bar-col min-width).
       const n = turns.length
       const COL_GAP = 1
-      const MIN_COL = 10
+      // Top count labels: 10px tabular digits ≈ 6px each. Derive the minimum
+      // column width from the widest count so labels are never hidden for lack
+      // of room — the chart scrolls horizontally instead when turns are many.
+      const maxCountDigits = counts.reduce((m, c) => Math.max(m, String(c).length), 1)
+      const countNeed = 2 + 6 * maxCountDigits
+      const MIN_COL = Math.max(10, countNeed)
       const chartWidth = chartBox.w
       const chartHeight = chartBox.h
       const maxDigits = turns.reduce((m, turn) => Math.max(m, String(turn.turn).length), 1)
@@ -386,12 +566,10 @@ window.__ModuleLoader__.load({
       const slot = chartWidth > 0 ? (chartWidth - (n - 1) * COL_GAP) / n : 0
       const colW = Math.max(MIN_COL, slot)
       const axisMode = chartWidth <= 0 ? 'none' : colW >= fullNeed ? 'full' : colW >= numNeed ? 'num' : 'none'
-      // Top count labels: 10px digits ≈ 6px each; hidden when the column or the
-      // chart height cannot hold them.
-      const maxCountDigits = counts.reduce((m, c) => Math.max(m, String(c).length), 1)
-      const countNeed = 2 + 6.2 * maxCountDigits
-      const showCounts = chartWidth > 0 && chartHeight >= 30 && colW >= countNeed
-      const COUNT_LINE = 13
+      // Show the count whenever the card is tall enough to hold the label and a
+      // sliver of bar; column width is guaranteed by MIN_COL above.
+      const showCounts = chartWidth > 0 && chartHeight >= 20
+      const COUNT_LINE = 12
       const AXIS_LINE = axisMode === 'none' ? 0 : 13
       const maxBar = Math.max(4, chartHeight - (showCounts ? COUNT_LINE : 0) - AXIS_LINE - 2)
       const bars = turns.map((turn, i) => {
@@ -415,12 +593,14 @@ window.__ModuleLoader__.load({
         const d = dragRef.current
         if (!d) return
         dragRef.current = null
+        setHandleHover(false)
         try { if (e && e.currentTarget && e.currentTarget.releasePointerCapture) e.currentTarget.releasePointerCapture(e.pointerId) } catch (_e) { /* ignore */ }
       }
       const onHandlePointerDown = (e) => {
         e.preventDefault()
         e.stopPropagation()
         dragRef.current = { y: e.clientY, h: openHeight }
+        setHandleHover(true)
         try { if (e.currentTarget.setPointerCapture) e.currentTarget.setPointerCapture(e.pointerId) } catch (_e) { /* ignore */ }
       }
       const onHandlePointerMove = (e) => {
@@ -460,7 +640,13 @@ window.__ModuleLoader__.load({
           )),
         ),
       )
-      const handle = open && h('div', {
+      // The resize handle lives outside the card (as its sibling) so it never
+      // occupies overview space. It is only in the DOM when the pointer is on
+      // it (or it has keyboard focus / is being dragged), so it stays invisible
+      // otherwise. Hover is tracked on the wrapper because the handle itself
+      // only mounts after hover starts.
+      const showHandle = open && (handleHover || handleFocus || !!dragRef.current)
+      const handle = showHandle && h('div', {
         className: 'rib-resize',
         role: 'separator',
         'aria-orientation': 'horizontal',
@@ -470,6 +656,10 @@ window.__ModuleLoader__.load({
         'aria-valuenow': Math.round(openHeight),
         tabIndex: 0,
         title: t('resizeOverview'),
+        onMouseEnter: () => setHandleHover(true),
+        onMouseLeave: () => setHandleHover(false),
+        onFocus: () => setHandleFocus(true),
+        onBlur: () => setHandleFocus(false),
         onPointerDown: onHandlePointerDown,
         onPointerMove: onHandlePointerMove,
         onPointerUp: endDrag,
@@ -478,6 +668,14 @@ window.__ModuleLoader__.load({
         onClick: (e) => e.stopPropagation(),
       }, h('span', { className: 'rib-resize-grip' }))
       return h('div', {
+        className: 'rib-overview-wrap',
+        onMouseMove: (e) => {
+          if (!open) return
+          const box = e.currentTarget.getBoundingClientRect()
+          setHandleHover(e.clientY >= box.bottom - HANDLE_HIT)
+        },
+        onMouseLeave: () => setHandleHover(false),
+      }, h('div', {
         className: 'rib-overview' + (open ? ' rib-overview-open' : '') + (pinned ? ' rib-overview-pinned' : ''),
         style: open ? { height: Math.round(openHeight) + 'px' } : undefined,
         onMouseEnter: () => setHovered(true),
@@ -500,6 +698,14 @@ window.__ModuleLoader__.load({
             'aria-controls': 'rib-overview-chart',
           }, summary),
           h('div', { className: 'rib-overview-actions' },
+            h('button', {
+              type: 'button',
+              className: 'rib-ov-btn' + (markdown ? ' rib-ov-btn-on' : ''),
+              'aria-label': t('markdownLabel'),
+              'aria-pressed': markdown,
+              title: t('markdownLabel'),
+              onClick: onMarkdown,
+            }, h(MarkdownIcon, { size: 14 })),
             h('button', {
               type: 'button',
               className: 'rib-ov-btn' + (fontOpen ? ' rib-ov-btn-on' : ''),
@@ -571,8 +777,7 @@ window.__ModuleLoader__.load({
             }, t(l.label))),
           ),
         ),
-        handle,
-      )
+      ), handle)
     }
 
     // Per-step translator: every thinking step has its own translation store
@@ -653,7 +858,7 @@ window.__ModuleLoader__.load({
           for (const part of parts) {
             if (mine !== token) return
             if (cache.has(part)) { done.push(cache.get(part)); continue }
-            transStore.set({ text: done.join('') + part, pending: true, failed })
+            transStore.set({ text: withOriginalCode(done.join('') + part, text), pending: true, failed })
             try {
               const r = await tr.translate(
                 { text: part, targetLanguage: TARGET_LANGUAGE, provider, sessionId }, signal)
@@ -667,7 +872,7 @@ window.__ModuleLoader__.load({
               done.push(part)
             }
           }
-          if (mine === token) transStore.set({ text: done.join(''), pending: false, failed })
+          if (mine === token) transStore.set({ text: withOriginalCode(done.join(''), text), pending: false, failed })
         })()
       }
 
@@ -712,9 +917,212 @@ window.__ModuleLoader__.load({
       return String(template).replace('{n}', String(n))
     }
 
+    // Fenced code blocks stay in the source language. Translation is applied
+    // to the whole reasoning text, so after it returns we swap each translated
+    // code body back to the original one (matched by index). If the service
+    // dropped the fences entirely, the translated text is left untouched.
+    function codeBlockBodies(text) {
+      const lines = String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n')
+      const bodies = []
+      let i = 0
+      while (i < lines.length) {
+        const m = lines[i].match(/^\s*(```|~~~)/)
+        if (!m) { i++; continue }
+        const marker = m[1]
+        i++
+        const body = []
+        while (i < lines.length && lines[i].indexOf(marker) !== 0) { body.push(lines[i]); i++ }
+        if (i < lines.length) i++
+        if (body.length) bodies.push(body.join('\n'))
+      }
+      return bodies
+    }
+    function withOriginalCode(translated, original) {
+      const bodies = codeBlockBodies(original)
+      if (!bodies.length) return translated
+      const lines = String(translated == null ? '' : translated).replace(/\r\n?/g, '\n').split('\n')
+      const out = []
+      let i = 0, k = 0
+      while (i < lines.length) {
+        const m = lines[i].match(/^\s*(```|~~~)/)
+        if (!m) { out.push(lines[i]); i++; continue }
+        const marker = m[1]
+        out.push(lines[i]); i++
+        const skipped = []
+        while (i < lines.length && lines[i].indexOf(marker) !== 0) { skipped.push(lines[i]); i++ }
+        const orig = bodies[k++]
+        if (orig != null && orig !== '') out.push(orig)
+        else for (const line of skipped) out.push(line)
+        if (i < lines.length) { out.push(lines[i]); i++ }
+      }
+      return out.join('\n')
+    }
+
+    // Compact local clock (HH:MM) for the per-step / per-turn timestamps.
+    function clockShort(ts) {
+      const n = Number(ts)
+      if (!Number.isFinite(n) || n <= 0) return ''
+      const d = new Date(n)
+      const hh = String(d.getHours()).padStart(2, '0')
+      const mm = String(d.getMinutes()).padStart(2, '0')
+      return hh + ':' + mm
+    }
+
+    // Time range (start → end) of a set of steps. A still-running step leaves
+    // the end open; the range is only closed when every step has settled.
+    function stepTimeRange(steps) {
+      let start = 0
+      let end = 0
+      let running = false
+      for (const s of steps || []) {
+        const st = Number(s.startTime || s.time)
+        if (st > 0) start = start ? Math.min(start, st) : st
+        if (s.running || !s.endTime) running = true
+        else {
+          const et = Number(s.endTime)
+          if (et > 0) end = end ? Math.max(end, et) : et
+        }
+      }
+      return { start, end: running ? 0 : end }
+    }
+
+    // Lightweight markdown subset for thinking text (zero dependencies).
+    // Handles fenced code, ATX headings, bullet/numbered lists, blockquotes
+    // and inline bold / italic / code / links. Anything unrecognised degrades
+    // to a plain paragraph, so a translator dropping a marker never breaks the
+    // pane. Kept deliberately small — this is not full CommonMark.
+    function renderMarkdown(text, t) {
+      const h = React.createElement
+      const source = String(text == null ? '' : text).replace(/\r\n?/g, '\n')
+      const lines = source.split('\n')
+      const inline = (raw, base) => {
+        const nodes = []
+        let buf = ''
+        let k = 0
+        const flush = () => { if (buf) { nodes.push(buf); buf = '' } }
+        const recurse = (inner, tag, key) => h(tag, { key }, inline(inner, key))
+        while (k < raw.length) {
+          if (raw[k] === '`') {
+            const end = raw.indexOf('`', k + 1)
+            if (end > k + 1) {
+              flush()
+              nodes.push(h('code', { className: 'rib-md-code', key: 'c' + base + k }, raw.slice(k + 1, end)))
+              k = end + 1
+              continue
+            }
+          }
+          if (raw[k] === '*' && raw[k + 1] === '*' || raw[k] === '_' && raw[k + 1] === '_') {
+            const mark = raw.slice(k, k + 2)
+            const end = raw.indexOf(mark, k + 2)
+            if (end > k + 2) {
+              flush()
+              nodes.push(recurse(raw.slice(k + 2, end), 'strong', 'b' + base + k))
+              k = end + 2
+              continue
+            }
+          }
+          if (raw[k] === '[') {
+            const close = raw.indexOf(']', k + 1)
+            if (close > k + 1 && raw[close + 1] === '(') {
+              const end = raw.indexOf(')', close + 2)
+              if (end > close + 2) {
+                const label = raw.slice(k + 1, close)
+                const url = raw.slice(close + 2, end).trim()
+                flush()
+                nodes.push(/^(https?:\/\/|mailto:)/i.test(url)
+                  ? h('a', {
+                    key: 'a' + base + k, href: url, target: '_blank',
+                    rel: 'noopener noreferrer', className: 'rib-md-link',
+                  }, label)
+                  : label)
+                k = end + 1
+                continue
+              }
+            }
+          }
+          if (raw[k] === '*' || raw[k] === '_') {
+            const mark = raw[k]
+            const end = raw.indexOf(mark, k + 1)
+            if (end > k + 1) {
+              flush()
+              nodes.push(recurse(raw.slice(k + 1, end), 'em', 'i' + base + k))
+              k = end + 1
+              continue
+            }
+          }
+          buf += raw[k]
+          k++
+        }
+        flush()
+        return nodes
+      }
+      const blank = s => !s.trim()
+      const bullet = /^\s*[-*+]\s+(.*)$/
+      const numbered = /^\s*\d+\.\s+(.*)$/
+      const blocks = []
+      let i = 0
+      while (i < lines.length) {
+        const line = lines[i]
+        if (blank(line)) { i++; continue }
+        const fence = line.match(/^\s*(```|~~~)/)
+        if (fence) {
+          const marker = fence[1]
+          const code = []
+          i++
+          while (i < lines.length && lines[i].indexOf(marker) !== 0) { code.push(lines[i]); i++ }
+          if (i < lines.length) i++
+          blocks.push(h('pre', { className: 'rib-md-pre', key: 'pre' + blocks.length },
+            h('code', null, code.join('\n'))))
+          continue
+        }
+        const heading = line.match(/^\s*(#{1,6})\s+(.*)$/)
+        if (heading) {
+          blocks.push(h('h' + Math.min(heading[1].length, 6), {
+            className: 'rib-md-h', key: 'h' + blocks.length,
+          }, inline(heading[2], 'h' + blocks.length)))
+          i++
+          continue
+        }
+        if (/^\s*>\s?/.test(line)) {
+          const quote = []
+          while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+            quote.push(lines[i].replace(/^\s*>\s?/, '')); i++
+          }
+          blocks.push(h('blockquote', {
+            className: 'rib-md-quote', key: 'q' + blocks.length,
+          }, inline(quote.join(' '), 'q' + blocks.length)))
+          continue
+        }
+        if (bullet.test(line) || numbered.test(line)) {
+          const ordered = numbered.test(line)
+          const pat = ordered ? numbered : bullet
+          const items = []
+          while (i < lines.length && pat.test(lines[i])) {
+            const m = lines[i].match(pat)
+            items.push(h('li', { key: 'li' + items.length }, inline(m[1], 'li' + items.length)))
+            i++
+          }
+          blocks.push(h(ordered ? 'ol' : 'ul', {
+            className: 'rib-md-list', key: 'l' + blocks.length,
+          }, items))
+          continue
+        }
+        const para = [line]
+        i++
+        while (i < lines.length && !blank(lines[i])
+          && !/^\s*(```|~~~)/.test(lines[i]) && !/^\s*#{1,6}\s+/.test(lines[i])
+          && !/^\s*>\s?/.test(lines[i]) && !bullet.test(lines[i]) && !numbered.test(lines[i])) {
+          para.push(lines[i]); i++
+        }
+        blocks.push(h('p', { className: 'rib-para', key: 'p' + blocks.length },
+          inline(para.join('\n'), 'p' + blocks.length)))
+      }
+      return blocks.length ? blocks : [h('p', { className: 'rib-para', key: 'empty' }, t('empty'))]
+    }
+
     // Level 2: one thinking step. Owns its own translator (per-step translation
     // and per-step original/translated toggle) and its own collapse state.
-    function Step({ step, expanded, onToggle, getTranslator, t }) {
+    function Step({ step, expanded, onToggle, getTranslator, t, markdown }) {
       const h = React.createElement
       const translator = React.useMemo(() => getTranslator(step.key), [step.key])
       const trans = useStoreSafe(translator && translator.translation)
@@ -725,7 +1133,15 @@ window.__ModuleLoader__.load({
       const translated = (view && view.view) === 'translated'
       const text = translated ? ((trans && trans.text) || step.text) : step.text
       const failed = translated && trans && trans.failed
+      const start = clockShort(step.startTime)
+      const end = step.running ? '' : clockShort(step.endTime)
+      const times = start ? (end ? start + ' - ' + end : start) : ''
       const paragraphs = text ? String(text).split(/\n[ \t]*\n+/).filter(p => p.trim()) : []
+      const body = markdown
+        ? renderMarkdown(text, t)
+        : (paragraphs.length
+          ? paragraphs.map((p, i) => h('p', { className: 'rib-para', key: 'p-' + i }, p))
+          : t('empty'))
       return h('div', { className: 'rib-step' },
         h('div', { className: 'rib-step-head' },
           h('button', {
@@ -733,17 +1149,16 @@ window.__ModuleLoader__.load({
             onClick: onToggle,
             'aria-expanded': expanded,
           }, (expanded ? '▾ ' : '▸ ') + fill(t('stepLabelTurn'), step.step)),
+          times && h('span', { className: 'rib-step-times' }, times),
           step.running && h('span', { className: 'rib-live' }, t('live')),
           expanded && h('button', {
-            className: 'rib-btn',
+            className: 'rib-btn rib-step-view',
             onClick: () => translator.toggleView(),
           }, translated ? t('viewOriginal') : t('viewTranslated')),
         ),
         expanded && h('div', { className: 'rib-step-body' },
           h('div', { className: 'rib-text' },
-            paragraphs.length
-              ? paragraphs.map((p, i) => h('p', { className: 'rib-para', key: 'p-' + i }, p))
-              : t('empty')),
+            body),
           failed && h('div', { className: 'rib-fail' }, t('failed')),
         ),
       )
@@ -763,7 +1178,7 @@ window.__ModuleLoader__.load({
         ? s.views.get('chat') : undefined)
       // Derive every render (the scan is cheap) so streaming rows update even
       // if the published snapshot object identity is stable.
-      const turns = collectTurns(chat)
+      const { turns, blocks } = collectTurns(chat)
       const latestTurn = turns.length ? turns[turns.length - 1].turn : null
       // The standard `useSession` selector hook is the only path to the
       // session snapshot here: entry-level `hooks` are re-bound by the renderer
@@ -778,12 +1193,37 @@ window.__ModuleLoader__.load({
       const [theme, setTheme] = React.useState(loadTheme)
       const [overviewHeight, setOverviewHeight] = React.useState(loadOverviewHeight)
       const [fontPrefs, setFontPrefs] = React.useState(loadFontPrefs)
+      const [markdown, setMarkdown] = React.useState(loadMarkdown)
       const bodyRef = React.useRef(null)
       const draggingRef = React.useRef(false)
+      const touchYRef = React.useRef(null)
+      const contentKeyRef = React.useRef('')
+      const followRef = React.useRef(true)
+      const rafRef = React.useRef(0)
+      followRef.current = followBottom
+
+      // Sticky step headers sit directly below the sticky turn header. Measure
+      // the turn header's real height (it can wrap in a narrow pane) so the
+      // step header's `top` adapts instead of hard-coding a single-line value.
+      const [turnHeadH, setTurnHeadH] = React.useState(28)
+      const firstTurnHeadRef = React.useRef(null)
+      React.useLayoutEffect(() => {
+        const el = firstTurnHeadRef.current
+        if (!el) return undefined
+        const measure = () => setTurnHeadH(Math.round(el.getBoundingClientRect().height))
+        measure()
+        if (typeof ResizeObserver !== 'undefined') {
+          const ro = new ResizeObserver(measure)
+          ro.observe(el)
+          return () => ro.disconnect()
+        }
+        return undefined
+      }, [sessionId, blocks.length])
 
       // Reset presentation state when the tab is pointed at another session.
       React.useEffect(() => {
         setFollowBottom(true)
+        contentKeyRef.current = ''
         setTurnOverrides({})
         setStepOverrides({})
         setPinned(false)
@@ -804,6 +1244,7 @@ window.__ModuleLoader__.load({
         setOverviewHeight(next)
         saveOverviewHeight(next)
       }
+      const toggleMarkdown = () => setMarkdown(on => { saveMarkdown(!on); return !on })
 
       // Progressive auto-load of earlier history until the whole session is in
       // the Chat window. `session.loadOlder()` (no deferConsumption) fetches one
@@ -821,22 +1262,69 @@ window.__ModuleLoader__.load({
       }, [hasMore, loadStatus])
 
       // Keep the view glued to the newest thinking unless the user took over.
-      React.useLayoutEffect(() => {
-        if (!followBottom || draggingRef.current) return
+      // Only scroll when the content signature actually grows, and coalesce
+      // bursts of streaming updates into one frame. Scrolling on every render
+      // makes the view jump on translation/collapse repaints and on the scroll
+      // event our own pin triggers (a feedback loop).
+      React.useEffect(() => {
         const el = bodyRef.current
-        if (el) el.scrollTop = el.scrollHeight
-      })
+        if (!el) return undefined
+        const bottom = turns.reduce((total, turn) => total + turn.steps.length, 0)
+        const chars = turns.reduce((total, turn) =>
+          total + turn.steps.reduce((sum, step) => sum + step.text.length, 0), 0)
+        const running = turns.some(turn => turn.steps.some(step => step.running))
+        const key = turns.length + ':' + bottom + ':' + chars + ':' + (running ? '1' : '0')
+        const grew = key !== contentKeyRef.current
+        contentKeyRef.current = key
+        if (!grew || !followRef.current || draggingRef.current) return undefined
+        if (rafRef.current) cancelAnimationFrame(rafRef.current)
+        rafRef.current = requestAnimationFrame(() => {
+          rafRef.current = 0
+          if (followRef.current && !draggingRef.current && bodyRef.current) {
+            bodyRef.current.scrollTop = bodyRef.current.scrollHeight
+          }
+        })
+        return undefined
+      }, [turns])
 
-      const onScroll = () => {
+      // Never infer "user scrolled away" from distance alone: streaming text
+      // grows scrollHeight without any scroll gesture, which used to trip the
+      // distance check and silently switch auto-follow off. Follow is now
+      // toggled only by explicit user gestures; reaching the bottom re-enables.
+      const distanceFromBottom = () => {
         const el = bodyRef.current
-        if (!el) return
-        const dist = el.scrollHeight - el.scrollTop - el.clientHeight
-        setFollowBottom(dist < 24)
+        return el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0
+      }
+      const onScroll = () => {
+        if (distanceFromBottom() < 24 && !followRef.current) setFollowBottom(true)
+      }
+      const onWheel = (e) => {
+        if (e.deltaY < 0) { if (followRef.current) setFollowBottom(false) }
+        else if (distanceFromBottom() < 24 && !followRef.current) setFollowBottom(true)
+      }
+      const onTouchStart = (e) => {
+        const touch = e.touches && e.touches[0]
+        touchYRef.current = touch ? touch.clientY : null
+      }
+      const onTouchMove = (e) => {
+        const touch = e.touches && e.touches[0]
+        if (!touch || touchYRef.current == null) return
+        const dy = touch.clientY - touchYRef.current
+        if (dy > 4) { if (followRef.current) setFollowBottom(false) }
+        else if (dy < -4 && distanceFromBottom() < 24 && !followRef.current) setFollowBottom(true)
+      }
+      const onTouchEnd = () => { touchYRef.current = null }
+      const onKeyDown = (e) => {
+        if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') {
+          if (followRef.current) setFollowBottom(false)
+        }
       }
       const onPointerDown = () => { draggingRef.current = true }
       const onPointerUp = () => {
         draggingRef.current = false
-        onScroll()
+        const dist = distanceFromBottom()
+        if (dist >= 24 && followRef.current) setFollowBottom(false)
+        else if (dist < 24 && !followRef.current) setFollowBottom(true)
       }
       const backToBottom = () => {
         setFollowBottom(true)
@@ -857,25 +1345,36 @@ window.__ModuleLoader__.load({
 
       const h = React.createElement
       const children = []
-      for (const turn of turns) {
+      for (let bi = 0; bi < blocks.length; bi++) {
+        const block = blocks[bi]
+        const turn = block
         const te = turnExpanded(turn.turn)
+        const tr = stepTimeRange(turn.steps)
+        const turnStart = clockShort(tr.start)
+        const turnEnd = tr.end ? clockShort(tr.end) : ''
+        const turnTimes = turnStart ? (turnEnd ? turnStart + ' - ' + turnEnd : turnStart) : ''
         children.push(h('div', { className: 'rib-turn' + (te ? ' rib-turn-open' : ''), key: 'turn-' + turn.turn },
-          h('div', { className: 'rib-turn-head' },
+          h('div', { className: 'rib-turn-head', ref: bi === 0 ? firstTurnHeadRef : undefined },
             h('button', {
               className: 'rib-twisty rib-turn-twisty',
               onClick: () => toggleTurn(turn.turn),
               'aria-expanded': te,
             }, (te ? '▾ ' : '▸ ') + fill(t('turnLabel'), turn.turn)),
+            turnTimes && h('span', { className: 'rib-turn-times' }, turnTimes),
             h('span', { className: 'rib-count' }, fill(t('stepCount'), turn.steps.length)),
           ),
-          te && turn.steps.map(step => h(Step, {
-            key: step.key,
-            step,
-            expanded: stepExpanded(step.key),
-            onToggle: () => toggleStep(step.key),
-            getTranslator,
-            t,
-          })),
+          te && (turn.rows || []).map(row => row.kind === 'tool'
+            ? h('div', { className: 'rib-tool-row', key: row.key },
+                h('span', { className: 'rib-tool-row-title' }, t('toolPlaceholder')))
+            : h(Step, {
+                key: row.step.key,
+                step: row.step,
+                expanded: stepExpanded(row.step.key),
+                onToggle: () => toggleStep(row.step.key),
+                getTranslator,
+                t,
+                markdown,
+              })),
         ))
       }
       if (children.length === 0) children.push(h('div', { className: 'rib-empty', key: 'empty' }, t('empty')))
@@ -892,6 +1391,7 @@ window.__ModuleLoader__.load({
       const rootStyle = { '--rib-reading-font': currentFont.stack || 'var(--dsw-font-family, inherit)' }
       if (fontPrefs.size) rootStyle['--rib-reading-size'] = fontPrefs.size + 'px'
       rootStyle['--rib-reading-leading'] = currentLeading.value
+      rootStyle['--rib-turn-head-h'] = turnHeadH + 'px'
 
       return h('div', { className: 'rib-root', 'data-rib-theme': theme, 'data-rib-font': currentFont.id, style: rootStyle },
         h(Overview, {
@@ -907,11 +1407,18 @@ window.__ModuleLoader__.load({
           onResize: resizeOverview,
           fontPrefs,
           onFontPrefs: chooseFontPrefs,
+          markdown,
+          onMarkdown: toggleMarkdown,
         }),
         h('div', {
           className: 'rib-body',
           ref: bodyRef,
           onScroll,
+          onWheel,
+          onTouchStart,
+          onTouchMove,
+          onTouchEnd,
+          onKeyDown,
           onPointerDown,
           onPointerUp,
           onPointerCancel: onPointerUp,
@@ -945,15 +1452,10 @@ window.__ModuleLoader__.load({
       return h(PanelBoundary, null, h(Panel, props))
     }
 
-    // Chip title: the sidebar-right chip falls back to the title captured when
-    // the tab was opened, so older tabs keep showing their stored name. A live
-    // title entry keyed like the body makes the chip always read ReasoningLens.
-    function TitleEntry() {
-      return 'ReasoningLens'
-    }
-
     function apply(ctx) {
       const t = ctx.locale.bind(NS)
+      // Chip title: live entry keyed like the body so old tabs read the new name.
+      const TitleEntry = () => t('title')
       const models = new Map()
       // Official cot-translation remote mounts asynchronously; only a context
       // that declared `remote.cotTranslation` may read it. We acquire one
@@ -1046,7 +1548,7 @@ window.__ModuleLoader__.load({
       'src/client/reasoning.css': {
         text: () => [
           // Root + pastel accent tokens (overridden per theme below).
-          '.rib-root{--rib-accent:#8b95a5;position:relative;display:flex;flex-direction:column;height:100%;box-sizing:border-box;padding:4px 2px 10px;gap:6px;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family,inherit);font-size:var(--dsh-content-font-size,13px)}',
+          '.rib-root{--rib-accent:#8b95a5;position:relative;display:flex;flex-direction:column;height:100%;box-sizing:border-box;padding:4px 1px 0;gap:6px;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family,inherit);font-size:var(--dsh-content-font-size,13px)}',
           '.rib-root[data-rib-theme="mist"]{--rib-accent:#7f9fc4}',
           '.rib-root[data-rib-theme="lilac"]{--rib-accent:#a08fc9}',
           '.rib-root[data-rib-theme="sage"]{--rib-accent:#86ad98}',
@@ -1073,7 +1575,7 @@ window.__ModuleLoader__.load({
           '.rib-pin-on{color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--rib-accent) 14%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--rib-accent) 38%,transparent)}',
           '.rib-overview-note{margin:0;padding:0 10px 4px;font-size:11px}',
           '.rib-overview-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding-bottom:10px;overflow:hidden}',
-          '.rib-chart{flex:1 1 auto;min-height:0;display:flex;align-items:stretch;gap:1px;margin:0 6px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}',
+          '.rib-chart{flex:1 1 auto;min-height:0;display:flex;align-items:stretch;gap:1px;margin:0 3px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}',
           '.rib-bar-col{flex:1 1 0;min-width:10px;display:flex;flex-direction:column;align-items:center;gap:1px;min-height:0}',
           '.rib-bar-area{flex:1 1 auto;min-height:0;width:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center}',
           '.rib-bar-count{font-size:10px;line-height:1.25;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}',
@@ -1081,8 +1583,12 @@ window.__ModuleLoader__.load({
           '.rib-bar-new{opacity:.82}',
           '.rib-bar-label{font-size:9px;line-height:1.35;letter-spacing:-.01em;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}',
           '.rib-themes{display:flex;align-items:center;gap:3px;flex-wrap:wrap;margin:0 6px;padding:6px 4px 0;border-top:1px solid color-mix(in srgb,var(--rib-accent) 16%,transparent);flex:none}',
-          '.rib-resize{position:absolute;left:0;right:0;bottom:0;height:10px;display:flex;align-items:flex-end;justify-content:center;cursor:ns-resize;touch-action:none;z-index:3}',
-          '.rib-resize-grip{display:block;width:34px;height:4px;margin-bottom:3px;border-radius:999px;background:color-mix(in srgb,var(--rib-accent) 34%,transparent);transition:background-color .15s ease,width .15s ease}',
+          // Wrapper is an in-flow flex item; the card keeps its own height and the
+          // handle sits below it, so resizing never consumes overview space.
+          '.rib-overview-wrap{position:relative;flex:none;display:flex;flex-direction:column;width:100%;min-width:0}',
+          '.rib-overview-wrap:hover .rib-overview{border-bottom-left-radius:6px;border-bottom-right-radius:6px}',
+          '.rib-resize{position:absolute;left:0;right:0;bottom:-5px;height:12px;display:flex;align-items:flex-end;justify-content:center;cursor:ns-resize;touch-action:none;z-index:4}',
+          '.rib-resize-grip{display:block;width:34px;height:4px;margin-bottom:2px;border-radius:999px;background:color-mix(in srgb,var(--rib-accent) 34%,transparent);transition:background-color .15s ease,width .15s ease}',
           '.rib-resize:hover .rib-resize-grip,.rib-resize:focus-visible .rib-resize-grip{background:color-mix(in srgb,var(--rib-accent) 62%,transparent);width:46px}',
           '.rib-resize:focus-visible{outline:2px solid color-mix(in srgb,var(--rib-accent) 55%,transparent);outline-offset:-2px;border-radius:0 0 12px 12px}',
           '.rib-theme{display:inline-flex;align-items:center;gap:4px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:1.4;padding:2px 7px 2px 5px;border-radius:999px;cursor:pointer}',
@@ -1097,25 +1603,59 @@ window.__ModuleLoader__.load({
           '.rib-font-opt:focus-visible{outline:2px solid color-mix(in srgb,var(--rib-accent) 55%,transparent);outline-offset:1px}',
           '.rib-font-opt-on{border-color:color-mix(in srgb,var(--rib-accent) 48%,transparent);background:color-mix(in srgb,var(--rib-accent) 10%,transparent);color:var(--dsw-alias-label-primary)}',
           // Body: readable typography for long-form reasoning.
-          '.rib-body{white-space:normal;overflow:auto;flex:1;min-height:0;line-height:1.75;scrollbar-width:thin;padding:0 0 14px}',
+          '.rib-body{white-space:normal;overflow:auto;flex:1;min-height:0;line-height:1.75;scrollbar-width:thin;padding:0}',
           '.rib-body::-webkit-scrollbar,.rib-chart::-webkit-scrollbar{width:6px;height:6px}',
           '.rib-body::-webkit-scrollbar-thumb,.rib-chart::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 30%,transparent);border-radius:999px}',
           '.rib-body::-webkit-scrollbar-corner,.rib-chart::-webkit-scrollbar-corner{background:transparent}',
-          '.rib-turn{margin:0 0 6px;border:1px solid color-mix(in srgb,var(--rib-accent) 20%,var(--dsw-alias-border-l2,rgba(127,127,127,.25)));border-radius:9px;background:color-mix(in srgb,var(--rib-accent) 4%,transparent)}',
+          '.rib-turn{margin:0 0 3px;border:1px solid color-mix(in srgb,var(--rib-accent) 20%,var(--dsw-alias-border-l2,rgba(127,127,127,.25)));border-radius:9px;background:color-mix(in srgb,var(--rib-accent) 4%,transparent)}',
           '.rib-turn-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px 8px 5px 6px;border-radius:8px 8px 0 0;background:color-mix(in srgb,var(--rib-accent) 8%,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff)))}',
           '.rib-turn:not(.rib-turn-open) .rib-turn-head{border-radius:8px}',
           '.rib-count{color:var(--dsw-alias-label-tertiary);font-size:11.5px;margin-left:auto;font-variant-numeric:tabular-nums}',
           '.rib-step{margin:0;border-top:1px solid color-mix(in srgb,var(--rib-accent) 14%,transparent)}',
+          // Step headers stick directly under the turn header while streaming,
+          // so the current step's label / times / view button stay visible.
+          // Only the open turn's steps stick (collapsed turns have no body).
+          // Sticky step head needs an opaque, accent-free backdrop: without it
+          // the scrolling body text shows through the stuck header. Using the
+          // plain panel background keeps it looking like a plain row + divider
+          // (no colour block) instead of a highlighted chip.
+          '.rib-turn-open .rib-step-head{position:sticky;top:var(--rib-turn-head-h,28px);z-index:1;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff))}',
           '.rib-step-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px 4px 10px}',
           '.rib-twisty{border:0;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;padding:2px 5px;font-family:inherit;font-size:12px;line-height:1.5;text-align:left;border-radius:6px;letter-spacing:.01em}',
           '.rib-twisty:hover{background:color-mix(in srgb,var(--rib-accent) 10%,transparent);color:var(--dsw-alias-label-primary)}',
           '.rib-turn-twisty{font-weight:600}',
           '.rib-step-head .rib-twisty{color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}',
           '.rib-step-head .rib-twisty:hover{color:var(--dsw-alias-label-primary)}',
-          '.rib-step-body{margin:0;padding:2px 12px 10px 16px}',
-          '.rib-text{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;line-height:var(--rib-reading-leading,1.75);letter-spacing:.012em;font-family:var(--rib-reading-font,var(--dsw-font-family,inherit));font-size:var(--rib-reading-size,inherit);color:var(--dsw-alias-label-primary);text-align:justify;text-justify:inter-ideograph;-webkit-text-align-last:left;text-align-last:left}',
+          '.rib-step-times{color:var(--dsw-alias-label-tertiary);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}',
+          '.rib-turn-times{color:var(--dsw-alias-label-secondary);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}',
+          '.rib-step-view{margin-left:auto}',
+          '.rib-step-body{margin:0;padding:2px 6px 5px 8px}',
+          // Tool-call placeholder row inside a turn card, on the same level as
+          // thinking steps: no expand, no body, no details, no translation —
+          // only the "工具调用中…" title. Consecutive tool calls share one row.
+          '.rib-tool-row{display:flex;align-items:center;min-height:26px;border-top:1px solid color-mix(in srgb,var(--rib-accent) 14%,transparent);padding:5px 8px 5px 10px}',
+          '.rib-tool-row-title{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5;font-weight:600}',
+          // DSH's global stylesheet sets `-webkit-font-smoothing:antialiased`
+          // on the root, and font-smoothing is inherited. On Windows Chromium
+          // that forces grayscale AA and disables ClearType subpixel rendering,
+          // which makes CJK text look thin and hazy. Explicitly opt back into
+          // subpixel AA here so the machine's ClearType applies to reasoning
+          // text. (`-moz-osx-font-smoothing:grayscale` is inherited too but is a
+          // macOS-only property, harmless on Windows.)
+          '.rib-text{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;line-height:var(--rib-reading-leading,1.75);letter-spacing:0;font-family:var(--rib-reading-font,var(--dsw-font-family,inherit));font-size:var(--rib-reading-size,inherit);color:var(--dsw-alias-label-primary);text-align:justify;text-align-last:left;-webkit-font-smoothing:subpixel-antialiased}',
           '.rib-para{margin:0 0 .72em}',
           '.rib-para:last-child{margin-bottom:0}',
+          // Markdown subset (zero-dependency) — only styled when rendering MD.
+          '.rib-md-h{margin:.5em 0 .35em;font-weight:600;line-height:1.5;color:var(--dsw-alias-label-primary)}',
+          // Wrap long code lines to the pane width instead of horizontal scroll
+          // (pre keeps line breaks; overflow-wrap:anywhere breaks unbroken runs).
+          '.rib-md-pre{margin:.4em 0 .7em;padding:8px 10px;border-radius:6px;background:color-mix(in srgb,var(--rib-accent) 8%,var(--dsw-alias-bg-layer-1,transparent));overflow-x:hidden;font-size:.92em;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}',
+          '.rib-md-pre code,.rib-md-code{font-family:"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace}',
+          '.rib-md-code{padding:1px 4px;border-radius:4px;background:color-mix(in srgb,var(--rib-accent) 12%,transparent);font-size:.92em}',
+          '.rib-md-list{margin:.35em 0 .7em;padding-left:1.5em;line-height:1.7}',
+          '.rib-md-list li{margin:.12em 0}',
+          '.rib-md-quote{margin:.4em 0 .7em;padding:2px 0 2px 10px;border-left:2px solid color-mix(in srgb,var(--rib-accent) 45%,transparent);color:var(--dsw-alias-label-secondary)}',
+          '.rib-md-link{color:var(--rib-accent);text-decoration:underline;text-underline-offset:2px}',
           '.rib-empty{color:var(--dsw-alias-label-tertiary);text-align:center;margin-top:24px}',
           '.rib-fail{color:var(--dsw-alias-label-tertiary);font-size:var(--dsh-content-font-size-secondary,12px);margin-top:6px;font-style:italic}',
           '.rib-retry{margin-top:8px}',

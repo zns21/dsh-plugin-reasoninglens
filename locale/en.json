@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Thinking panel (inline translation)",
-    "description": "Adds a docked \"Thinking\" tab in the right sidebar: shows the reasoning body live as the model writes, translated into Chinese, expanded by default and collapsible, with a toggle back to the original. It leaves the official Think row and tool area untouched. Translation reuses the official machine-translation-of-reasoning service (Bing by default, switchable in Plugins settings).",
+    "title": "Reasoning Lens",
+    "description": "Adds a docked \"Reasoning Lens\" tab in the right sidebar: shows the full reasoning history grouped by turn, live as the model writes, auto-translated into Chinese with a toggle back to the original. Includes turn/step folding, tool-call rows, a bar-chart overview, theme and font presets, and auto-follow scrolling. Translation reuses the official machine-translation-of-reasoning service.",
     "detail": "docs/DETAIL.md"
   }
 }
