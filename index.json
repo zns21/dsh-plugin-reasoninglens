@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "title": {
+    "en": "ReasoningLens plugins",
+    "zh": "ReasoningLens 插件"
+  },
+  "plugins": [
+    {
+      "name": "dsh-plugin-reasoninglens",
+      "title": {
+        "en": "Reasoning Lens",
+        "zh": "思考流"
+      },
+      "description": {
+        "en": "Adds a docked \"Reasoning Lens\" tab in the right sidebar: shows the full reasoning history grouped by turn, live as the model writes, auto-translated into Chinese with a toggle back to the original. Includes turn/step folding, tool-call rows, a bar-chart overview, theme and font presets, and auto-follow scrolling. Translation reuses the official machine-translation-of-reasoning service.",
+        "zh": "在右栏新增一个停靠的「思考流」标签页：按轮分组展示完整思考历史，模型写作时实时显示，自动翻译成中文并可一键查看原文；支持轮/步折叠、工具调用行、柱状图总览、主题与字体预设、自动跟随滚动。与官方 Think 行和工具区互不干扰。翻译复用已启用的官方思考内容机器翻译服务。"
+      },
+      "icon": "icons/reasoninglens.svg",
+      "author": "Ningsheng Zhu",
+      "homepage": "https://github.com/zns21/dsh-plugin-reasoninglens#readme",
+      "repository": { "url": "https://github.com/zns21/dsh-plugin-reasoninglens" },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1797740496,
+          "source": { "type": "npm" },
+          "engines": { "dsh": "^0.3.0-rc.4" }
+        }
+      ]
+    }
+  ]
+}
