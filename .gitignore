@@ -1,0 +1,35 @@
+# Only publish/ is tracked; everything else in the workspace is personal.
+/*
+
+!/.gitignore
+!/publish/
+!/publish/**
+
+# Root-level personal docs and screenshots (kept locally, never pushed)
+/AGENTS.md
+/HANDOFF.md
+/PUBLISH-HANDOFF.md
+/docs/
+/locale/
+/market/
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+
+# Node / npm / python artifacts
+node_modules/
+npm-debug.log*
+*.tgz
+.npm/
+.pnpm-store/
+__pycache__/
+
+# Temporary probe / REPL / editor files
+.tmp-*
+.ptc-repl-*
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
