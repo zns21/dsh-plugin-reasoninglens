@@ -1277,7 +1277,13 @@ window.__ModuleLoader__.load({
         const grew = key !== contentKeyRef.current
         contentKeyRef.current = key
         if (!grew || !followRef.current || draggingRef.current) return undefined
-        if (rafRef.current) cancelAnimationFrame(rafRef.current)
+        // Coalesce bursts without starving the frame: if a scroll frame is
+        // already queued, let it run instead of cancelling and re-queuing.
+        // Its callback reads the latest scrollHeight, so it still lands at the
+        // true bottom. Re-queuing on every streaming chunk leaves the view
+        // stuck above the bottom whenever chunks arrive faster than one per
+        // animation frame.
+        if (rafRef.current) return undefined
         rafRef.current = requestAnimationFrame(() => {
           rafRef.current = 0
           if (followRef.current && !draggingRef.current && bodyRef.current) {
@@ -1615,11 +1621,12 @@ window.__ModuleLoader__.load({
           // Step headers stick directly under the turn header while streaming,
           // so the current step's label / times / view button stay visible.
           // Only the open turn's steps stick (collapsed turns have no body).
-          // Sticky step head needs an opaque, accent-free backdrop: without it
-          // the scrolling body text shows through the stuck header. Using the
-          // plain panel background keeps it looking like a plain row + divider
-          // (no colour block) instead of a highlighted chip.
-          '.rib-turn-open .rib-step-head{position:sticky;top:var(--rib-turn-head-h,28px);z-index:1;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff))}',
+          // Sticky step head must share the reasoning text's backdrop: the
+          // turn card tints its area with 4% accent over the panel base, so
+          // match that tint here (opaque) or the stuck head reads as a
+          // different-coloured block. Opaque still stops body text showing
+          // through while the head is stuck under the turn header.
+          '.rib-turn-open .rib-step-head{position:sticky;top:var(--rib-turn-head-h,28px);z-index:1;background:color-mix(in srgb,var(--rib-accent) 4%,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff)))}',
           '.rib-step-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px 4px 10px}',
           '.rib-twisty{border:0;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;padding:2px 5px;font-family:inherit;font-size:12px;line-height:1.5;text-align:left;border-radius:6px;letter-spacing:.01em}',
           '.rib-twisty:hover{background:color-mix(in srgb,var(--rib-accent) 10%,transparent);color:var(--dsw-alias-label-primary)}',
