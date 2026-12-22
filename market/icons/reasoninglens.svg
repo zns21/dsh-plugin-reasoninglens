@@ -1,41 +1,40 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="180" height="180" viewBox="0 0 180 180" fill="none">
   <defs>
-    <linearGradient id="rl-bg" x1="0" y1="0" x2="180" y2="180" gradientUnits="userSpaceOnUse">
+    <linearGradient id="rl-ink" x1="34" y1="42" x2="146" y2="138" gradientUnits="userSpaceOnUse">
       <stop stop-color="#4F46E5"/>
       <stop offset="1" stop-color="#7C3AED"/>
     </linearGradient>
-    <radialGradient id="rl-cyan" cx="0.16" cy="0.12" r="0.72" gradientUnits="objectBoundingBox">
-      <stop stop-color="#22D3EE" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="#22D3EE" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="rl-deep" cx="0.92" cy="0.92" r="0.7" gradientUnits="objectBoundingBox">
-      <stop stop-color="#312E81" stop-opacity="0.4"/>
-      <stop offset="1" stop-color="#312E81" stop-opacity="0"/>
+    <linearGradient id="rl-line-a" x1="30" y1="70" x2="150" y2="70" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#06B6D4"/>
+      <stop offset="1" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="rl-line-b" x1="30" y1="110" x2="150" y2="110" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A78BFA"/>
+      <stop offset="1" stop-color="#7C3AED"/>
+    </linearGradient>
+    <radialGradient id="rl-glow" cx="0.5" cy="0.5" r="0.5" gradientUnits="objectBoundingBox">
+      <stop stop-color="#6366F1" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#6366F1" stop-opacity="0"/>
     </radialGradient>
     <clipPath id="rl-clip">
       <rect width="180" height="180" rx="40"/>
     </clipPath>
   </defs>
   <g clip-path="url(#rl-clip)">
-    <rect width="180" height="180" fill="url(#rl-bg)"/>
-    <rect width="180" height="180" fill="url(#rl-cyan)"/>
-    <rect width="180" height="180" fill="url(#rl-deep)"/>
+    <rect width="180" height="180" fill="#FFFFFF"/>
+    <ellipse cx="90" cy="90" rx="82" ry="72" fill="url(#rl-glow)"/>
     <ellipse cx="90" cy="90" rx="56" ry="36" transform="rotate(-28 90 90)"
-             stroke="#67E8F9" stroke-opacity="0.38" stroke-width="10"/>
+             stroke="#C7D2FE" stroke-opacity="0.65" stroke-width="10"/>
     <path d="M30 70 C55 70 62 81 90 81 C118 81 125 70 150 70"
-          stroke="#A5F3FC" stroke-width="6.5" stroke-linecap="round"/>
-    <path d="M90 81 C118 81 125 70 150 70"
-          stroke="#FFFFFF" stroke-opacity="0.96" stroke-width="6.5" stroke-linecap="round"/>
+          stroke="url(#rl-line-a)" stroke-width="6.5" stroke-linecap="round"/>
     <path d="M30 110 C55 110 62 99 90 99 C118 99 125 110 150 110"
-          stroke="#C4B5FD" stroke-width="6.5" stroke-linecap="round"/>
-    <path d="M90 99 C118 99 125 110 150 110"
-          stroke="#FFFFFF" stroke-opacity="0.96" stroke-width="6.5" stroke-linecap="round"/>
+          stroke="url(#rl-line-b)" stroke-width="6.5" stroke-linecap="round"/>
     <ellipse cx="90" cy="90" rx="56" ry="36" transform="rotate(-28 90 90)"
-             stroke="#FFFFFF" stroke-opacity="0.95" stroke-width="6.5"/>
+             stroke="url(#rl-ink)" stroke-width="6.5"/>
     <path d="M37 77 A56 36 0 0 1 84 54" transform="rotate(-28 90 90)"
-          stroke="#67E8F9" stroke-width="6.5" stroke-linecap="round"/>
-    <circle cx="90" cy="90" r="13" fill="#A5F3FC" fill-opacity="0.28"/>
-    <circle cx="90" cy="90" r="5.5" fill="#FFFFFF"/>
-    <rect x="1" y="1" width="178" height="178" rx="39" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2"/>
+          stroke="#06B6D4" stroke-width="6.5" stroke-linecap="round"/>
+    <circle cx="90" cy="90" r="13" fill="#E0E7FF"/>
+    <circle cx="90" cy="90" r="5.5" fill="#4F46E5"/>
+    <rect x="1" y="1" width="178" height="178" rx="39" stroke="#E2E8F0" stroke-width="2"/>
   </g>
 </svg>
