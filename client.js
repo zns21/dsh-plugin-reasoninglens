@@ -989,8 +989,10 @@ window.__ModuleLoader__.load({
         stroke: 'currentColor', strokeWidth: 1, strokeLinecap: 'round',
         strokeLinejoin: 'round', 'aria-hidden': true,
       },
-        h('path', { d: 'M2 3h12v8H6l-3 2.5V11H2z' }),
-        h('path', { d: 'M5 6h6M5 8.5h4' }),
+        h('ellipse', { cx: 8, cy: 8, rx: 6.2, ry: 3.9, transform: 'rotate(-28 8 8)' }),
+        h('path', { d: 'M1.8 6.4 C3.6 6.4 4.2 7.4 8 7.4 C11.8 7.4 12.4 6.4 14.2 6.4' }),
+        h('path', { d: 'M1.8 9.6 C3.6 9.6 4.2 8.6 8 8.6 C11.8 8.6 12.4 9.6 14.2 9.6' }),
+        h('circle', { cx: 8, cy: 8, r: 0.9, fill: 'currentColor', stroke: 'none' }),
       )
     }
 
