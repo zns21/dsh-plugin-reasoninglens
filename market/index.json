@@ -21,8 +21,8 @@
       "repository": { "url": "https://github.com/zns21/dsh-plugin-reasoninglens" },
       "versions": [
         {
-          "version": "0.1.2",
-          "publishTimestamp": 1797840326,
+          "version": "0.1.3",
+          "publishTimestamp": 1797935872,
           "source": { "type": "npm" },
           "engines": { "dsh": "^0.3.0-rc.4" }
         }
