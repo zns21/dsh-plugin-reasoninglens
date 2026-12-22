@@ -15,6 +15,7 @@ window.__ModuleLoader__.load({
       guide: 'Full thinking history, grouped by turn, collapsible, auto-translated.',
       viewOriginal: 'Original',
       viewTranslated: 'Translated',
+      translateTurn: 'Translate this turn',
       fold: 'Collapse',
       unfold: 'Expand',
       empty: 'No thinking yet. Reasoning appears here as the agent writes.',
@@ -61,6 +62,7 @@ window.__ModuleLoader__.load({
       guide: '完整思考历史，按轮分组、可折叠、自动翻译。',
       viewOriginal: '查看原文',
       viewTranslated: '查看译文',
+      translateTurn: '翻译本轮',
       fold: '折叠',
       unfold: '展开',
       empty: '还没有思考内容。模型写作时思考会实时出现在这里。',
@@ -780,36 +782,60 @@ window.__ModuleLoader__.load({
       ), handle)
     }
 
-    // Per-step translator: every thinking step has its own translation store
-    // and its own translated/original view. The remote is resolved lazily on
-    // every use (it mounts asynchronously via the official bundle) and is
-    // never read without being injected — see apply()'s ctx.inject wiring.
-    function createTranslator(ctx, sessionId, key, getRemote) {
-      const transStore = createSnapshotStore({ text: '', pending: false, failed: false })
-      const viewStore = createSnapshotStore({ view: 'translated' })
-      const cache = new Map()
-      const signal = new AbortController().signal
+    // Shared per-session translation manager. The upstream translator's
+    // lookup() rescans the whole session log on every fragment, so the old
+    // "one independent translator per step, no abort, no persistent cache"
+    // design amplified a single slow Host path into thousands of scans.
+    // Now: one fragment key is translated at most once (local cache + one
+    // in-flight promise), at most MAX_TRANSLATE_CONCURRENCY requests run at
+    // once globally, and every step's abort/toggle/collapse cancels cleanly.
+    const TRANSLATE_CACHE_KEY = 'reasoninglens.translationCache.v1'
+    const TRANSLATE_CACHE_MAX = 600
+    const MAX_TRANSLATE_CONCURRENCY = 2
+
+    function cacheNamespace(sessionId, provider) {
+      return sessionId + '|' + provider + '|' + TARGET_LANGUAGE
+    }
+    function loadTranslationCache() {
+      try {
+        const raw = localStorage.getItem(TRANSLATE_CACHE_KEY)
+        const obj = raw ? JSON.parse(raw) : null
+        return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {}
+      } catch (_e) { return {} }
+    }
+    function saveTranslationCache(obj) {
+      try { localStorage.setItem(TRANSLATE_CACHE_KEY, JSON.stringify(obj)) } catch (_e) {}
+    }
+    // Cap total cached entries across sessions; evict oldest written first.
+    function trimTranslationCache(obj) {
+      const keys = Object.keys(obj)
+      if (keys.length <= TRANSLATE_CACHE_MAX) return obj
+      keys.sort((a, b) => (obj[a].t || 0) - (obj[b].t || 0))
+      for (let i = 0; i < keys.length - TRANSLATE_CACHE_MAX; i++) delete obj[keys[i]]
+      return obj
+    }
+
+    function createSessionTranslator(sessionId, getRemote) {
+      const cache = loadTranslationCache()
       let limit = 2000
       let provider = 'bing'
       let ready = false
       let probing = false
       let lastProbe = 0
-      let token = 0
-      let timer = null
-      let lastText = ''
+      let active = 0
+      const queue = []
+      const inFlight = new Map()
+      const steps = new Map()
 
       function resolve() {
         const tr = getRemote()
         return tr && typeof tr.limits === 'function' && typeof tr.translate === 'function' ? tr : null
       }
-
       function probe(tr) {
-        if (probing) return
-        const now = Date.now()
-        if (now - lastProbe < 3000) return
-        lastProbe = now
+        if (probing || Date.now() - lastProbe < 3000) return
+        lastProbe = Date.now()
         probing = true
-        Promise.resolve(tr.limits(signal)).then(r => {
+        Promise.resolve(tr.limits()).then(r => {
           probing = false
           if (!r || !r.ok) return
           limit = Math.max(256, r.value.maxTextChars || 2000)
@@ -817,76 +843,142 @@ window.__ModuleLoader__.load({
           const avail = r.value.availableProviders || []
           provider = p && avail.indexOf(p) >= 0 ? p : 'bing'
           ready = true
-          if (lastText) schedule(lastText)
+          for (const st of steps.values()) if (st.wanted) st.start()
         }).catch(() => { probing = false })
       }
-
-      // StepView schedules a debounced (re)translation whenever its text changes.
-      function schedule(text) {
-        lastText = text
-        if (timer !== null) clearTimeout(timer)
-        timer = setTimeout(() => {
-          timer = null
-          const tr = resolve()
-          if (!tr) {
-            // No translation remote yet: keep the original and say so once,
-            // instead of throwing every 250ms (the old error storm).
-            if (text) {
-              const cur = transStore.getSnapshot()
-              if (!cur.failed || cur.text !== '') transStore.set({ text: '', pending: false, failed: true })
-            } else {
-              const cur = transStore.getSnapshot()
-              if (cur.failed || cur.text !== '') transStore.set({ text: '', pending: false, failed: false })
-            }
-            return
-          }
-          if (!ready) { probe(tr); return }
-          if (text) translate(tr, text)
-          else {
-            const cur = transStore.getSnapshot()
-            if (cur.text !== '' || cur.failed) transStore.set({ text: '', pending: false, failed: false })
-          }
-        }, 250)
-      }
-
-      function translate(tr, text) {
-        const mine = ++token
-        const parts = fragments(text, limit)
-        const done = []
-        let failed = false
-        ;(async () => {
-          for (const part of parts) {
-            if (mine !== token) return
-            if (cache.has(part)) { done.push(cache.get(part)); continue }
-            transStore.set({ text: withOriginalCode(done.join('') + part, text), pending: true, failed })
-            try {
-              const r = await tr.translate(
-                { text: part, targetLanguage: TARGET_LANGUAGE, provider, sessionId }, signal)
-              if (mine !== token) return
-              if (!r.ok) throw (r.error || new Error('translation failed'))
-              cache.set(part, r.value)
-              done.push(r.value)
-            } catch (_e) {
-              if (mine !== token) return
-              failed = true
-              done.push(part)
-            }
-          }
-          if (mine === token) transStore.set({ text: withOriginalCode(done.join(''), text), pending: false, failed })
-        })()
-      }
-
-      return {
-        translation: transStore,
-        view: viewStore,
-        schedule,
-        retry() { if (lastText) schedule(lastText) },
-        toggleView() {
-          viewStore.set({
-            view: viewStore.getSnapshot().view === 'translated' ? 'original' : 'translated',
+      function pump() {
+        while (active < MAX_TRANSLATE_CONCURRENCY && queue.length) {
+          const job = queue.shift()
+          if (job.signal.aborted) continue
+          active += 1
+          job.run().then(job.resolve, job.reject).finally(() => {
+            active -= 1
+            pump()
           })
+        }
+      }
+      function enqueue(run, signal) {
+        return new Promise((resolve, reject) => {
+          queue.push({ run, signal, resolve, reject })
+          pump()
+        })
+      }
+      function translatePart(tr, part, signal, ns) {
+        const key = ns + '|' + part
+        const hit = cache[key]
+        if (hit && typeof hit.v === 'string') return Promise.resolve(hit.v)
+        if (inFlight.has(key)) return inFlight.get(key)
+        const promise = enqueue(
+          () => tr.translate({ text: part, targetLanguage: TARGET_LANGUAGE, provider, sessionId }, signal),
+          signal,
+        ).then(r => {
+          if (!r || !r.ok) throw (r && r.error) || new Error('translation failed')
+          cache[key] = { v: r.value, t: Date.now() }
+          trimTranslationCache(cache)
+          saveTranslationCache(cache)
+          return r.value
+        }).finally(() => { inFlight.delete(key) })
+        inFlight.set(key, promise)
+        return promise
+      }
+      function step(key) {
+        let st = steps.get(key)
+        if (!st) {
+          const transStore = createSnapshotStore({ text: '', pending: false, failed: false })
+          const viewStore = createSnapshotStore({ view: 'auto' })
+          let controller = null
+          let timer = null
+          let token = 0
+          let wanted = false
+          let lastText = ''
+          let lastFailed = false
+
+          const cancel = () => {
+            if (timer !== null) { clearTimeout(timer); timer = null }
+            if (controller) { controller.abort(); controller = null }
+            token += 1
+            const cur = transStore.getSnapshot()
+            if (cur.pending || cur.text) transStore.set({ text: cur.text, pending: false, failed: lastFailed })
+          }
+          const start = () => {
+            const text = lastText
+            if (!text || !wanted) return
+            const remote = resolve()
+            if (!remote) {
+              if (!lastFailed) transStore.set({ text: '', pending: false, failed: true })
+              return
+            }
+            if (!ready) { probe(remote); return }
+            if (controller) { controller.abort(); controller = null }
+            controller = new AbortController()
+            const signal = controller.signal
+            const mine = ++token
+            const parts = fragments(text, limit)
+            const ns = cacheNamespace(sessionId, provider)
+            transStore.set({ text: '', pending: true, failed: false })
+            ;(async () => {
+              const done = []
+              let failed = false
+              for (const part of parts) {
+                if (mine !== token || signal.aborted) return
+                try {
+                  const value = await translatePart(remote, part, signal, ns)
+                  if (mine !== token || signal.aborted) return
+                  done.push(value)
+                  transStore.set({ text: withOriginalCode(done.join(''), text), pending: true, failed })
+                } catch (e) {
+                  if (mine !== token || signal.aborted) return
+                  failed = true
+                  lastFailed = true
+                  done.push(part)
+                  transStore.set({ text: withOriginalCode(done.join(''), text), pending: true, failed })
+                }
+              }
+              if (mine === token && !signal.aborted) {
+                transStore.set({ text: withOriginalCode(done.join(''), text), pending: false, failed })
+              }
+            })()
+          }
+          const schedule = (text, activeWanted) => {
+            lastText = text || ''
+            const view = viewStore.getSnapshot().view
+            wanted = !!activeWanted && view !== 'original'
+            if (!wanted || !lastText) { cancel(); return }
+            if (timer !== null) clearTimeout(timer)
+            timer = setTimeout(() => { timer = null; start() }, 250)
+          }
+          st = {
+            get translation() { return transStore },
+            get view() { return viewStore },
+            get wanted() { return wanted },
+            start,
+            schedule,
+            cancel,
+            toggleView() {
+              const next = viewStore.getSnapshot().view === 'original' ? 'auto' : 'original'
+              viewStore.set({ view: next })
+              if (next === 'original') cancel()
+              else schedule(lastText, wanted)
+            },
+            setView(next) {
+              viewStore.set({ view: next })
+              if (next === 'original') cancel()
+              else schedule(lastText, wanted)
+            },
+            dispose() { cancel(); steps.delete(key) },
+          }
+          steps.set(key, st)
+        }
+        return st
+      }
+      return {
+        step,
+        retryActive() { for (const st of steps.values()) if (st.wanted) st.start() },
+        cancelAll() { for (const st of steps.values()) st.cancel() },
+        dispose() {
+          for (const st of [...steps.values()]) st.dispose()
+          queue.length = 0
         },
-        dispose() { if (timer !== null) clearTimeout(timer); token += 1 },
       }
     }
 
@@ -1120,17 +1212,22 @@ window.__ModuleLoader__.load({
       return blocks.length ? blocks : [h('p', { className: 'rib-para', key: 'empty' }, t('empty'))]
     }
 
-    // Level 2: one thinking step. Owns its own translator (per-step translation
-    // and per-step original/translated toggle) and its own collapse state.
-    function Step({ step, expanded, onToggle, getTranslator, t, markdown }) {
+    // Level 2: one thinking step. Reads its translation/view store from the
+    // session's shared translator and schedules work only when expanded AND
+    // the translated view is active (or the user explicitly asked to translate).
+    function Step({ step, expanded, onToggle, getTranslator, t, markdown, translateRequested }) {
       const h = React.createElement
-      const translator = React.useMemo(() => getTranslator(step.key), [step.key])
+      const translator = React.useMemo(() => getTranslator(step.key), [getTranslator, step.key])
       const trans = useStoreSafe(translator && translator.translation)
       const view = useStoreSafe(translator && translator.view)
+      const viewMode = view && view.view ? view.view : 'auto'
+      const translated = viewMode === 'auto' ? !!translateRequested : viewMode === 'translated'
+      const wanted = expanded && (translated || translateRequested)
       React.useEffect(() => {
-        if (translator && expanded) translator.schedule(step.text)
-      }, [translator, step.text, expanded])
-      const translated = (view && view.view) === 'translated'
+        if (!translator) return undefined
+        translator.schedule(step.text, wanted)
+        return () => translator.cancel()
+      }, [translator, step.text, wanted])
       const text = translated ? ((trans && trans.text) || step.text) : step.text
       const failed = translated && trans && trans.failed
       const start = clockShort(step.startTime)
@@ -1151,7 +1248,7 @@ window.__ModuleLoader__.load({
           }, (expanded ? '▾ ' : '▸ ') + fill(t('stepLabelTurn'), step.step)),
           times && h('span', { className: 'rib-step-times' }, times),
           step.running && h('span', { className: 'rib-live' }, t('live')),
-          expanded && h('button', {
+          expanded && translator && h('button', {
             className: 'rib-btn rib-step-view',
             onClick: () => translator.toggleView(),
           }, translated ? t('viewOriginal') : t('viewTranslated')),
@@ -1170,7 +1267,7 @@ window.__ModuleLoader__.load({
     // `hooks` object is NOT passed through. Session state must therefore be
     // read with the standard `useSession` prop (or an observable you own, read
     // via useSyncExternalStore like the translator stores below).
-    function Panel({ t, sessionId, useConversation, useSession, getTranslator, loadOlder }) {
+    function Panel({ t, sessionId, useConversation, useSession, getTranslator, getSession, loadOlder }) {
       // Standard props of the session-scoped keyed slot: useConversation is the
       // ConversationSnapshot selector hook; the chat view snapshot carries the
       // assembled conversation nodes and the streaming partial.
@@ -1194,12 +1291,12 @@ window.__ModuleLoader__.load({
       const [overviewHeight, setOverviewHeight] = React.useState(loadOverviewHeight)
       const [fontPrefs, setFontPrefs] = React.useState(loadFontPrefs)
       const [markdown, setMarkdown] = React.useState(loadMarkdown)
+      const [translateRequested, setTranslateRequested] = React.useState({})
       const bodyRef = React.useRef(null)
       const draggingRef = React.useRef(false)
       const touchYRef = React.useRef(null)
       const contentKeyRef = React.useRef('')
       const followRef = React.useRef(true)
-      const rafRef = React.useRef(0)
       followRef.current = followBottom
 
       // Sticky step headers sit directly below the sticky turn header. Measure
@@ -1227,7 +1324,22 @@ window.__ModuleLoader__.load({
         setTurnOverrides({})
         setStepOverrides({})
         setPinned(false)
+        setTranslateRequested({})
       }, [sessionId])
+      const translateTurn = (turnNo) => {
+        setTranslateRequested(prev => ({ ...prev, [turnNo]: true }))
+        // The affected Step components re-render with translateRequested=true
+        // and schedule through their normal effect; no direct store mutation.
+      }
+      // On unmount or session switch, cancel in-flight work and clear this
+      // session's step stores so remounting starts fresh without stale views.
+      React.useEffect(() => {
+        const session = getSession ? getSession() : null
+        return () => {
+          if (session && typeof session.cancelAll === 'function') session.cancelAll()
+          if (session && typeof session.dispose === 'function') session.dispose()
+        }
+      }, [sessionId, getSession])
 
       const chooseTheme = (id) => { setTheme(id); saveTheme(id) }
       const chooseFontPrefs = (next) => {
@@ -1261,14 +1373,17 @@ window.__ModuleLoader__.load({
         if (loadStatus === 'idle' && typeof loadOlder === 'function') loadOlder()
       }, [hasMore, loadStatus])
 
-      // Keep the view glued to the newest thinking unless the user took over.
-      // Only scroll when the content signature actually grows, and coalesce
-      // bursts of streaming updates into one frame. Scrolling on every render
-      // makes the view jump on translation/collapse repaints and on the scroll
-      // event our own pin triggers (a feedback loop).
-      React.useEffect(() => {
+      // Pin to the bottom synchronously after each DOM update while following.
+      // The previous rAF approach ran in a passive effect (after paint) and then
+      // waited another frame before setting scrollTop; its queue/cancel dance
+      // could leave the view a frame or more behind during fast streaming, and
+      // a cancelled frame never ran at all. A layout effect pins in the same
+      // commit that renders the new text, so fast chunks stay glued to the
+      // newest characters. The `grew` signature guard still skips translation,
+      // collapse and theme repaints, which do not change the source text.
+      React.useLayoutEffect(() => {
         const el = bodyRef.current
-        if (!el) return undefined
+        if (!el) return
         const bottom = turns.reduce((total, turn) => total + turn.steps.length, 0)
         const chars = turns.reduce((total, turn) =>
           total + turn.steps.reduce((sum, step) => sum + step.text.length, 0), 0)
@@ -1276,21 +1391,8 @@ window.__ModuleLoader__.load({
         const key = turns.length + ':' + bottom + ':' + chars + ':' + (running ? '1' : '0')
         const grew = key !== contentKeyRef.current
         contentKeyRef.current = key
-        if (!grew || !followRef.current || draggingRef.current) return undefined
-        // Coalesce bursts without starving the frame: if a scroll frame is
-        // already queued, let it run instead of cancelling and re-queuing.
-        // Its callback reads the latest scrollHeight, so it still lands at the
-        // true bottom. Re-queuing on every streaming chunk leaves the view
-        // stuck above the bottom whenever chunks arrive faster than one per
-        // animation frame.
-        if (rafRef.current) return undefined
-        rafRef.current = requestAnimationFrame(() => {
-          rafRef.current = 0
-          if (followRef.current && !draggingRef.current && bodyRef.current) {
-            bodyRef.current.scrollTop = bodyRef.current.scrollHeight
-          }
-        })
-        return undefined
+        if (!grew || !followRef.current || draggingRef.current) return
+        el.scrollTop = el.scrollHeight
       }, [turns])
 
       // Never infer "user scrolled away" from distance alone: streaming text
@@ -1355,6 +1457,8 @@ window.__ModuleLoader__.load({
         const block = blocks[bi]
         const turn = block
         const te = turnExpanded(turn.turn)
+        const autoTranslate = turn.turn === latestTurn
+        const turnTranslate = !!translateRequested[turn.turn]
         const tr = stepTimeRange(turn.steps)
         const turnStart = clockShort(tr.start)
         const turnEnd = tr.end ? clockShort(tr.end) : ''
@@ -1368,6 +1472,10 @@ window.__ModuleLoader__.load({
             }, (te ? '▾ ' : '▸ ') + fill(t('turnLabel'), turn.turn)),
             turnTimes && h('span', { className: 'rib-turn-times' }, turnTimes),
             h('span', { className: 'rib-count' }, fill(t('stepCount'), turn.steps.length)),
+            !autoTranslate && !turnTranslate && te && turn.steps.length > 0 && h('button', {
+              className: 'rib-btn rib-turn-translate',
+              onClick: () => translateTurn(turn.turn),
+            }, t('translateTurn')),
           ),
           te && (turn.rows || []).map(row => row.kind === 'tool'
             ? h('div', { className: 'rib-tool-row', key: row.key },
@@ -1380,6 +1488,7 @@ window.__ModuleLoader__.load({
                 getTranslator,
                 t,
                 markdown,
+                translateRequested: autoTranslate || turnTranslate,
               })),
         ))
       }
@@ -1472,7 +1581,7 @@ window.__ModuleLoader__.load({
         try { translationRemote = child.remote.cotTranslation } catch (_e) { translationRemote = null }
         if (translationRemote) {
           for (const model of models.values()) {
-            for (const tr of model.steps.values()) tr.retry()
+            if (model.translator) model.translator.retryActive()
           }
         }
         return () => { translationRemote = null }
@@ -1501,7 +1610,11 @@ window.__ModuleLoader__.load({
         inject: (sessionId) => {
           try {
             let model = models.get(sessionId)
-            if (!model) { model = { steps: new Map() }; models.set(sessionId, model) }
+            if (!model) {
+              model = { translator: createSessionTranslator(sessionId, getRemote) }
+              models.set(sessionId, model)
+            }
+            const getStep = (key) => model.translator.step(key)
             return {
               // Resolve the binding lazily: the session may be retained after
               // this inject face was first built (the tab can mount before the
@@ -1511,29 +1624,17 @@ window.__ModuleLoader__.load({
                   ? ctx.sessions.binding(sessionId) : undefined
                 if (b && b.session) void b.session.loadOlder()
               },
-              getTranslator: (key) => {
-                let tr = model.steps.get(key)
-                if (!tr) { tr = createTranslator(ctx, sessionId, key, getRemote); model.steps.set(key, tr) }
-                return tr
-              },
+              getSession: () => model.translator,
+              getTranslator: getStep,
             }
           } catch (e) {
             // Surface any inject-time exception inside the panel itself so it is
             // observable, instead of silently abdicating the slot entry.
             const msg = 'ERR ' + (e && (e.stack || e.message) || String(e))
-            const errStore = createSnapshotStore({ text: msg, pending: false, failed: false })
-            const viewStore = createSnapshotStore({ view: 'translated' })
-            const errTranslator = {
-              translation: errStore,
-              view: viewStore,
-              schedule() {},
-              retry() {},
-              toggleView() {},
-              dispose() {},
-            }
             return {
               loadOlder: () => {},
-              getTranslator: () => errTranslator,
+              getSession: () => null,
+              getTranslator: () => null,
             }
           }
         },
@@ -1636,6 +1737,7 @@ window.__ModuleLoader__.load({
           '.rib-step-times{color:var(--dsw-alias-label-tertiary);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}',
           '.rib-turn-times{color:var(--dsw-alias-label-secondary);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}',
           '.rib-step-view{margin-left:auto}',
+          '.rib-turn-translate{margin-left:auto}',
           '.rib-step-body{margin:0;padding:2px 6px 5px 8px}',
           // Tool-call placeholder row inside a turn card, on the same level as
           // thinking steps: no expand, no body, no details, no translation —
@@ -1666,7 +1768,10 @@ window.__ModuleLoader__.load({
           '.rib-empty{color:var(--dsw-alias-label-tertiary);text-align:center;margin-top:24px}',
           '.rib-fail{color:var(--dsw-alias-label-tertiary);font-size:var(--dsh-content-font-size-secondary,12px);margin-top:6px;font-style:italic}',
           '.rib-retry{margin-top:8px}',
-          '.rib-back{position:absolute;right:14px;bottom:12px;background:color-mix(in srgb,var(--rib-accent) 6%,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)));border:1px solid color-mix(in srgb,var(--rib-accent) 28%,var(--dsw-alias-border-l2,rgba(127,127,127,.3)));box-shadow:0 2px 8px rgba(0,0,0,.08);padding:4px 10px;border-radius:999px;font-size:12px}',
+          '.rib-back{position:absolute;right:14px;bottom:12px;background:color-mix(in srgb,var(--rib-accent) 5%,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)));border:1px solid transparent;box-shadow:none;padding:4px 10px;border-radius:999px;font-size:12px;color:var(--dsw-alias-label-tertiary);opacity:.42;transition:opacity .18s ease,background .18s ease,border-color .18s ease,box-shadow .18s ease;animation:rib-back-in .2s ease backwards}',
+          '.rib-back:hover,.rib-back:focus-visible{opacity:1;background:color-mix(in srgb,var(--rib-accent) 12%,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)));border-color:color-mix(in srgb,var(--rib-accent) 32%,var(--dsw-alias-border-l2,rgba(127,127,127,.3)));box-shadow:0 2px 8px rgba(0,0,0,.1)}',
+          '@keyframes rib-back-in{from{opacity:0;transform:translateY(5px)}to{opacity:.42;transform:translateY(0)}}',
+          '@media (prefers-reduced-motion:reduce){.rib-back{animation:none;transition:none}}',
         ].join(''),
       },
     },

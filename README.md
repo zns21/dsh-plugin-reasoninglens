@@ -10,6 +10,7 @@ A right-sidebar tab for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/
 - **Two-level folding** — turns and steps; only the latest turn is expanded by default.
 - **Tool-call rows** — tool calls appear inline within a turn, aligned with reasoning steps.
 - **Auto translation** — reasoning is translated to Chinese with a toggle back to the original; falls back to the original text when the translation service is unavailable.
+- **Incremental translation index (Host half)** — when the official translator is installed, the bundled Host entry wraps its session storage at runtime with a per-session in-memory index. Cache lookups only read newly appended session log events instead of rescanning the whole session every time. No upstream files are modified; a DSH restart is required to load this half.
 - **Overview chart** — a collapsible bar chart of reasoning count per turn, with 6 color themes and adjustable height.
 - **Font presets** — system font stacks, size and line-height controls (no bundled font files).
 - **Auto-follow scrolling** with a back-to-bottom button; optional lightweight Markdown rendering.
@@ -32,18 +33,24 @@ Install from the DSH plugin market index, or add this package as a DSH bundle. E
 
 ## Local development
 
-This is a pure Client plugin (no Host-side logic): `client.js` registers a factory via `window.__ModuleLoader__`. The bundle manifest is `cordis.patch.yml`; metadata lives in `locale/*.json`; the market detail page is `docs/DETAIL.md`.
+This is a Client + Host bundle shipped as one package:
 
-- No build step and no new dependencies — edit `client.js` directly.
-- After editing, reload the DSH web view for changes to take effect.
-- Syntax check: `node --check client.js`.
+- `client.js` — Client plugin (UI, translation, overview), registered via `window.__ModuleLoader__`.
+- `index.js` — Host entry. When the official `translator` service is available, it wraps that instance's `storage.lookup` at runtime with a per-session in-memory incremental index, so repeated cache lookups only read newly appended session log events. It never modifies upstream files or session logs; missing or incompatible translator storage falls back to the official implementation.
+
+The bundle manifest is `cordis.patch.yml`; metadata lives in `locale/*.json`; the market detail page is `docs/DETAIL.md`.
+
+- No build step and no new dependencies.
+- After editing `client.js`, reload the DSH web view; after editing `index.js`, restart DSH (the Host half is loaded at process start).
+- Syntax check: `node --check client.js` and `node --check index.js`.
+- Host regression tests: `node --test tests/translator-incremental.test.mjs tests/translator-upstream-compat.test.mjs` from this directory. The compatibility test skips itself when the local official translator package is not installed.
 
 Project layout:
 
 | Path | Purpose |
 |---|---|
 | `client.js` | Client plugin implementation (UI, translation, overview) |
-| `index.js` | Host entry (empty `apply`) |
+| `index.js` | Host entry: runtime incremental index for the official translator's session storage |
 | `cordis.patch.yml` | Bundle patch |
 | `package.json` | Manifest, `dsh.bundle` / `dsh.client` declarations |
 | `locale/en.json`, `locale/zh.json` | Display metadata (title, description, detail page) |
